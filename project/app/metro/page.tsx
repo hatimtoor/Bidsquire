@@ -52,7 +52,6 @@ import {
   MapPin,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { NYC_METRO_COUNTIES } from '@/lib/metro';
 
 interface Operator {
   id: string;
@@ -72,7 +71,7 @@ interface Auction {
   status: AuctionStatus;
   closes: string;
 }
-interface Coverage { name: string; state: string; active: number; }
+interface Coverage { name: string; tag?: string; active: number; }
 interface Stats {
   counties_held: number;
   active_operators: number;
@@ -88,8 +87,6 @@ const STATUS: Record<AuctionStatus, { label: string; className: string }> = {
   sold: { label: 'Sold', className: 'bg-yellow-100 text-yellow-800 border-yellow-300' },
 };
 
-const COUNTY_OPTIONS = NYC_METRO_COUNTIES.map((c) => ({ label: `${c.name}, ${c.state}`, value: c.name }));
-
 function initials(name: string): string {
   return name.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase();
 }
@@ -101,14 +98,12 @@ export default function MetroManagerPage() {
   const isManager =
     user?.role === 'metro_manager' || user?.role === 'admin' || user?.role === 'super_admin';
 
-  const [metroName, setMetroName] = useState('New York Metro');
+  const [metroName, setMetroName] = useState('');
   const [team, setTeam] = useState<Operator[]>([]);
   const [auctions, setAuctions] = useState<Auction[]>([]);
-  const [coverage, setCoverage] = useState<Coverage[]>(
-    NYC_METRO_COUNTIES.map((c) => ({ name: c.name, state: c.state, active: 0 }))
-  );
+  const [coverage, setCoverage] = useState<Coverage[]>([]);
   const [stats, setStats] = useState<Stats>({
-    counties_held: NYC_METRO_COUNTIES.length,
+    counties_held: 0,
     active_operators: 0,
     auctions_in_progress: 0,
     items_this_week: 0,
@@ -124,7 +119,7 @@ export default function MetroManagerPage() {
 
   const [memberName, setMemberName] = useState('');
   const [memberEmail, setMemberEmail] = useState('');
-  const [memberCounty, setMemberCounty] = useState(COUNTY_OPTIONS[0].value);
+  const [memberCounty, setMemberCounty] = useState('');
   const [pwMethod, setPwMethod] = useState<'link' | 'manual'>('link');
   const [manualPassword, setManualPassword] = useState('');
 
@@ -141,7 +136,7 @@ export default function MetroManagerPage() {
       const res = await fetch('/api/metro/summary', { credentials: 'include' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      setMetroName(data.metroName || 'New York Metro');
+      setMetroName(data.metroName || 'Metro');
       setTeam(Array.isArray(data.team) ? data.team : []);
       setAuctions(Array.isArray(data.auctions) ? data.auctions : []);
       if (Array.isArray(data.counties)) setCoverage(data.counties);
@@ -161,6 +156,17 @@ export default function MetroManagerPage() {
   const assigning = auctions.find((a) => a.id === assignId) || null;
   const unassignedCount = auctions.filter((a) => !a.operator).length;
   const countiesActive = coverage.filter((c) => c.active > 0).length;
+
+  // County dropdown options come from this metro's own roster (loaded from summary).
+  const countyOptions = coverage.map((c) => ({
+    label: c.tag ? `${c.name} (${c.tag})` : c.name,
+    value: c.name,
+  }));
+
+  // Default the "home county" picker to the first county once the roster loads.
+  useEffect(() => {
+    if (!memberCounty && coverage.length > 0) setMemberCounty(coverage[0].name);
+  }, [coverage, memberCounty]);
 
   const assignTo = async (operator: Operator) => {
     if (!assignId) return;
@@ -213,7 +219,7 @@ export default function MetroManagerPage() {
       setAddOpen(false);
       setMemberName('');
       setMemberEmail('');
-      setMemberCounty(COUNTY_OPTIONS[0].value);
+      setMemberCounty(coverage[0]?.name || '');
       setPwMethod('link');
       setManualPassword('');
       await loadSummary();
@@ -482,7 +488,7 @@ export default function MetroManagerPage() {
                     const active = c.active > 0;
                     return (
                       <div
-                        key={`${c.name}-${c.state}`}
+                        key={`${c.name}-${c.tag || ''}`}
                         className={`flex items-center justify-between rounded-md border px-3 py-2 ${
                           active ? 'border-green-200 bg-green-50' : ''
                         }`}
@@ -490,7 +496,7 @@ export default function MetroManagerPage() {
                         <div className="min-w-0">
                           <div className="truncate text-sm font-medium text-gray-800">
                             {c.name}
-                            <span className="ml-1 text-xs font-normal text-gray-400">{c.state}</span>
+                            {c.tag ? <span className="ml-1 text-xs font-normal text-gray-400">{c.tag}</span> : null}
                           </div>
                           <div className={`text-xs ${active ? 'text-green-600' : 'text-gray-400'}`}>
                             {active ? `${c.active} active` : 'held · idle'}
@@ -530,9 +536,9 @@ export default function MetroManagerPage() {
                 Home county <span className="font-normal text-gray-400">(where they&apos;re based)</span>
               </Label>
               <Select value={memberCounty} onValueChange={setMemberCounty}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger><SelectValue placeholder="Select a county" /></SelectTrigger>
                 <SelectContent>
-                  {COUNTY_OPTIONS.map((c) => (
+                  {countyOptions.map((c) => (
                     <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
                   ))}
                 </SelectContent>
@@ -614,7 +620,7 @@ export default function MetroManagerPage() {
       </Dialog>
 
       {/* Find auction modal */}
-      <FindAuctionDialog open={findOpen} onOpenChange={setFindOpen} busy={busy} onAdd={addFoundAuction} />
+      <FindAuctionDialog open={findOpen} onOpenChange={setFindOpen} busy={busy} onAdd={addFoundAuction} countyOptions={countyOptions} />
     </div>
   );
 }
@@ -624,14 +630,21 @@ function FindAuctionDialog({
   onOpenChange,
   busy,
   onAdd,
+  countyOptions,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   busy: boolean;
   onAdd: (county: string, url: string) => void;
+  countyOptions: { label: string; value: string }[];
 }) {
-  const [county, setCounty] = useState(COUNTY_OPTIONS[0].value);
+  const [county, setCounty] = useState('');
   const [url, setUrl] = useState('');
+
+  // Default to the metro's first county once options are available.
+  useEffect(() => {
+    if (!county && countyOptions.length > 0) setCounty(countyOptions[0].value);
+  }, [countyOptions, county]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -644,9 +657,9 @@ function FindAuctionDialog({
           <div className="space-y-1.5">
             <Label>County</Label>
             <Select value={county} onValueChange={setCounty}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger><SelectValue placeholder="Select a county" /></SelectTrigger>
               <SelectContent>
-                {COUNTY_OPTIONS.map((c) => (
+                {countyOptions.map((c) => (
                   <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
                 ))}
               </SelectContent>

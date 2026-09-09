@@ -5,7 +5,7 @@ import { usePathname } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
-import { LayoutDashboard, Users, Settings, CreditCard, ClipboardCheck, Map as MapIcon } from 'lucide-react';
+import { LayoutDashboard, Users, Settings, CreditCard, ClipboardCheck, Map as MapIcon, UserPlus } from 'lucide-react';
 
 interface SidebarProps extends React.HTMLAttributes<HTMLDivElement> { }
 
@@ -41,7 +41,14 @@ export function Sidebar({ className }: SidebarProps) {
                 label: 'Metro',
                 icon: MapIcon,
                 href: '/metro',
-                active: pathname?.startsWith('/metro'),
+                active: pathname === '/metro',
+                show: true
+            },
+            {
+                label: 'Metro Managers',
+                icon: UserPlus,
+                href: '/super-admin/metro-managers',
+                active: pathname?.startsWith('/super-admin/metro-managers'),
                 show: true
             },
             {

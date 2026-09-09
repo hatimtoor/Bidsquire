@@ -293,6 +293,10 @@ class DatabaseService {
       await client.query(`
         ALTER TABLE auction_items ADD COLUMN IF NOT EXISTS org_id VARCHAR(255)
       `);
+      // Per-metro county roster (array of {name, tag}); null falls back to code config.
+      await client.query(`
+        ALTER TABLE organizations ADD COLUMN IF NOT EXISTS counties JSONB
+      `);
       await client.query(`
         CREATE INDEX IF NOT EXISTS idx_users_org_id ON users(org_id)
       `);
@@ -1556,6 +1560,29 @@ class DatabaseService {
     try {
       const result = await client.query('SELECT id, name, slug, plan FROM organizations WHERE slug = $1', [slug]);
       return result.rows[0] || null;
+    } finally {
+      client.release();
+    }
+  }
+
+  async getOrganizationById(orgId: string): Promise<{ id: string; name: string; slug: string; plan: string; counties: any[] | null } | null> {
+    if (isBrowser) throw new Error('Database service not available on client side');
+    await this.ensureInitialized();
+    const client = await this.getClient();
+    try {
+      const result = await client.query('SELECT id, name, slug, plan, counties FROM organizations WHERE id = $1', [orgId]);
+      return result.rows[0] || null;
+    } finally {
+      client.release();
+    }
+  }
+
+  async updateOrgCounties(orgId: string, counties: any[]): Promise<void> {
+    if (isBrowser) throw new Error('Database service not available on client side');
+    await this.ensureInitialized();
+    const client = await this.getClient();
+    try {
+      await client.query('UPDATE organizations SET counties = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2', [JSON.stringify(counties), orgId]);
     } finally {
       client.release();
     }
