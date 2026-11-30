@@ -1,6 +1,7 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import Stripe from 'stripe';
 import { databaseService } from '@/services/database';
+import { requireUser } from '@/services/apiAuth';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
   apiVersion: '2024-12-18.acacia',
@@ -12,7 +13,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(405).end(`Method ${req.method} Not Allowed`);
   }
 
-  const { sessionId } = req.body;
+  if (!requireUser(req, res)) return;
+
+  const { sessionId } = req.body || {};
 
   if (!sessionId) {
     return res.status(400).json({ error: 'Missing sessionId' });

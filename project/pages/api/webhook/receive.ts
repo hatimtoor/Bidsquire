@@ -1,13 +1,17 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { dataStore } from '@/services/dataStore';
+import { isInternalRequest, requireUser } from '@/services/apiAuth';
 
+// POST: internal (n8n / pipeline) calls only. GET: any signed-in user.
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method === 'POST') {
+    if (!isInternalRequest(req)) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
     try {
       const data = req.body;
 
       console.log('=== WEBHOOK DATA RECEIVED ===');
-      console.log('Full request body:', JSON.stringify(data, null, 2));
       console.log('Data type:', typeof data);
       console.log('Data keys:', Object.keys(data));
       console.log('Data structure check:', {
@@ -51,8 +55,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       };
 
       const n8nData = getProcessedData(data);
-      console.log('=== EXTRACTED N8N DATA ===');
-      console.log(JSON.stringify(n8nData, null, 2));
 
       // Map n8n data to our AuctionItem structure
       let processedData: any = {};
@@ -89,9 +91,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         console.log('=== UNKNOWN STRUCTURE - USING RAW DATA ===');
         processedData = { ...data, status: 'processed' };
       }
-
-      console.log('=== PROCESSED DATA ===');
-      console.log('Processed data:', JSON.stringify(processedData, null, 2));
 
       // Extract adminId, adminEmail, and itemId from request body
       // Handle various n8n data structures (flat object or array)
@@ -236,7 +235,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       }
 
       console.log('=== DATA SAVED TO POSTGRESQL ===');
-      console.log('Result item:', JSON.stringify(resultItem, null, 2));
 
       if (!resultItem) {
         console.error('❌ Save operation returned null - there was an error');
@@ -257,6 +255,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       });
     }
   } else if (req.method === 'GET') {
+    if (!requireUser(req, res)) return;
     try {
       console.log('=== GET REQUEST RECEIVED ===');
 

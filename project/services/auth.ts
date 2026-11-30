@@ -3,7 +3,11 @@ import jwt from 'jsonwebtoken';
 import { serialize } from 'cookie';
 import { NextApiRequest, NextApiResponse } from 'next';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-this-in-production';
+// Read at call time, never at import: `next build` imports route modules
+// without env vars. With no JWT_SECRET, no token can be issued or accepted.
+function jwtSecret(): string | undefined {
+  return process.env.JWT_SECRET || undefined;
+}
 const TOKEN_NAME = 'auth_token';
 const MAX_AGE = 60 * 60 * 24 * 7; // 7 days
 
@@ -30,6 +34,10 @@ export function removeTokenCookie(res: NextApiResponse) {
 }
 
 export function generateToken(user: any) {
+  const secret = jwtSecret();
+  if (!secret) {
+    throw new Error('JWT_SECRET is not set; refusing to issue a session token');
+  }
   return jwt.sign(
     {
       id: user.id,
@@ -37,7 +45,7 @@ export function generateToken(user: any) {
       role: user.role,
       orgId: user.orgId || null,
     },
-    JWT_SECRET,
+    secret,
     {
       expiresIn: '7d',
     }
@@ -47,10 +55,11 @@ export function generateToken(user: any) {
 export function verifyToken(req: NextApiRequest) {
   const token = req.cookies[TOKEN_NAME];
 
-  if (!token) return null;
+  const secret = jwtSecret();
+  if (!token || !secret) return null;
 
   try {
-    return jwt.verify(token, JWT_SECRET);
+    return jwt.verify(token, secret);
   } catch (error) {
     return null;
   }

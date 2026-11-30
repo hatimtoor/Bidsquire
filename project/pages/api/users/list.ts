@@ -1,7 +1,10 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import { databaseService } from '@/services/database';
-import { verifyToken } from '@/services/auth';
+import { isSuperAdmin, requireUser } from '@/services/apiAuth';
 
+// Team list for the signed-in user's org. Without an org, the legacy fallback
+// lists the team the caller created; only a super admin may name another
+// admin with ?adminId=.
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'GET') {
     res.setHeader('Allow', ['GET']);
@@ -9,19 +12,20 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   try {
-    const decoded: any = verifyToken(req);
-    const orgId = decoded?.orgId;
+    const caller = requireUser(req, res);
+    if (!caller) return;
     const { adminId } = req.query;
 
     let users;
-    if (orgId) {
+    if (caller.orgId) {
       // Org-based: return all team members in this org
-      users = await databaseService.getUsersByOrg(orgId);
-    } else if (adminId && typeof adminId === 'string') {
-      // Legacy fallback: scope by admin creator
+      users = await databaseService.getUsersByOrg(caller.orgId);
+    } else if (isSuperAdmin(caller) && adminId && typeof adminId === 'string') {
+      // Legacy fallback: scope by admin creator (super admin may pick the admin)
       users = await databaseService.getTeamMembersByAdmin(adminId);
     } else {
-      return res.status(400).json({ error: 'Unable to determine user scope' });
+      // Legacy fallback: the caller's own team
+      users = await databaseService.getTeamMembersByAdmin(caller.id);
     }
 
     return res.status(200).json({

@@ -1,7 +1,6 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import { databaseService } from '@/services/database';
-
-const INTERNAL_SECRET = process.env.INTERNAL_API_SECRET || '';
+import { isInternalRequest } from '@/services/apiAuth';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
@@ -9,12 +8,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(405).end(`Method ${req.method} Not Allowed`);
   }
 
-  // Verify internal secret (n8n sends this header)
-  if (INTERNAL_SECRET) {
-    const incoming = req.headers['x-internal-secret'];
-    if (incoming !== INTERNAL_SECRET) {
-      return res.status(401).json({ error: 'Unauthorized' });
-    }
+  // Verify internal secret (n8n sends this header). Fails closed when unset.
+  if (!isInternalRequest(req)) {
+    return res.status(401).json({ error: 'Unauthorized' });
   }
 
   const { itemId, research, success } = req.body;

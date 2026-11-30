@@ -1,4 +1,5 @@
 import { NextApiRequest, NextApiResponse } from 'next';
+import { requireUser } from '@/services/apiAuth';
 
 /**
  * External Webhook API Route
@@ -22,6 +23,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
+  if (!requireUser(req, res)) return;
+
   try {
     const { itemData } = req.body;
 
@@ -29,8 +32,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       return res.status(400).json({ error: 'Item data is required' });
     }
 
-    console.log('📤 Server-side: Sending data to external webhook:', itemData);
-    console.log('📸 Photographer images being sent:', itemData.photographerImages);
     console.log('🖼️ Total images being sent:', {
       originalImages: itemData.images?.length || 0,
       photographerImages: itemData.photographerImages?.length || 0,

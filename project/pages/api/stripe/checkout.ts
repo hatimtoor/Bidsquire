@@ -1,10 +1,14 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import Stripe from 'stripe';
 import { databaseService } from '@/services/database';
+import { isSuperAdmin, requireUser } from '@/services/apiAuth';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
   apiVersion: '2025-12-15.clover',
 });
+
+/** Credit packs offered on the admin page: credits → price in US dollars. */
+const CREDIT_PACK_PRICES_USD: Record<number, number> = { 100: 49, 300: 129, 750: 189 };
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
@@ -12,11 +16,24 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(405).end(`Method ${req.method} Not Allowed`);
   }
 
+  const caller = requireUser(req, res);
+  if (!caller) return;
+
   try {
-    const { amount, credits, userId, expiresInDays } = req.body;
+    const { amount, credits, userId: requestedUserId, expiresInDays } = req.body || {};
+    // Credits go to the session user; only a super admin may buy for someone else.
+    const userId: string =
+      isSuperAdmin(caller) && typeof requestedUserId === 'string' && requestedUserId ? requestedUserId : caller.id;
 
     if (!amount || !credits || !userId) {
       return res.status(400).json({ error: 'Missing required parameters' });
+    }
+
+    // The price is set here, not by the browser: only the packs sold on the
+    // admin page can be bought, at their listed price.
+    const packPrice = CREDIT_PACK_PRICES_USD[Number(credits)];
+    if (!packPrice || Number(amount) !== packPrice) {
+      return res.status(400).json({ error: 'Unknown credit pack' });
     }
 
     // Create Checkout Session

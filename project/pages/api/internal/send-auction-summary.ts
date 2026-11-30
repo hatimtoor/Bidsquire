@@ -6,11 +6,10 @@
 // itself is built in services/auctionSummary.ts.
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { sendAuctionSummary } from '@/services/auctionSummary';
-
-const INTERNAL_SECRET = process.env.INTERNAL_API_SECRET;
+import { isInternalRequest } from '@/services/apiAuth';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
-  if (req.headers['x-internal-secret'] !== INTERNAL_SECRET) {
+  if (!isInternalRequest(req)) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
   if (req.method !== 'POST') {

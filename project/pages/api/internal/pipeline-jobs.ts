@@ -8,8 +8,8 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { pipelineMode } from '@/services/pipeline/config';
 import { enqueueJob, findStuckPlaceholders, queueSnapshot } from '@/services/pipeline/jobs';
 import { ensurePipelineWorker } from '@/services/pipeline/worker';
+import { isInternalRequest } from '@/services/apiAuth';
 
-const INTERNAL_SECRET = process.env.INTERNAL_API_SECRET;
 const DEFAULT_OLDER_THAN_MINUTES = 30;
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 1000;
@@ -20,7 +20,7 @@ function positiveInt(value: unknown, fallback: number): number {
 }
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
-  if (!INTERNAL_SECRET || req.headers['x-internal-secret'] !== INTERNAL_SECRET) {
+  if (!isInternalRequest(req)) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
 

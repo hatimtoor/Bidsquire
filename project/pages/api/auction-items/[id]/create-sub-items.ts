@@ -1,8 +1,14 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import { databaseService } from '@/services/database';
 import type { AuctionItem } from '@/types/auction';
+import { getSessionUser, isInternalRequest } from '@/services/apiAuth';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+  // Signed-in user or an internal (server-to-server) call only.
+  if (!getSessionUser(req) && !isInternalRequest(req)) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
@@ -10,8 +16,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   try {
     const { id } = req.query;
     const { subItemCount } = req.body;
-
-    console.log('API Request - ID:', id, 'SubItemCount:', subItemCount);
 
     if (!id || typeof id !== 'string') {
       return res.status(400).json({ error: 'Item ID is required' });
@@ -28,16 +32,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     console.log('Total items found:', allItems.length);
     const targetItem = allItems.find(item => item.id === id);
     console.log('Target item found:', !!targetItem);
-    if (targetItem) {
-      console.log('Target item details:', {
-        id: targetItem.id,
-        itemName: targetItem.itemName,
-        isMultipleItems: targetItem.isMultipleItems,
-        multipleItemsCount: targetItem.multipleItemsCount,
-        status: targetItem.status,
-        assignedTo: targetItem.assignedTo
-      });
-    }
 
     if (!targetItem) {
       return res.status(404).json({ error: 'Original item not found' });

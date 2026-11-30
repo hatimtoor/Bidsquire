@@ -1,12 +1,11 @@
 // pages/api/item-db/search.ts
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { itemDbService } from '@/services/itemDb';
-
-const INTERNAL_SECRET = process.env.INTERNAL_API_SECRET;
+import { isInternalRequest } from '@/services/apiAuth';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   // Only n8n can call this
-  if (req.headers['x-internal-secret'] !== INTERNAL_SECRET) {
+  if (!isInternalRequest(req)) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
   if (req.method !== 'GET') {

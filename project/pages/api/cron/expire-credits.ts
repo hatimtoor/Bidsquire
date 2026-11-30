@@ -1,11 +1,12 @@
 
 import { NextApiRequest, NextApiResponse } from 'next';
 import { databaseService } from '@/services/database';
+import { secretMatches } from '@/services/apiAuth';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
-  // Check for secret to prevent unauthorized access
+  // Check for secret to prevent unauthorized access. Fails closed when CRON_SECRET is unset.
   const { secret } = req.query;
-  if (secret !== process.env.CRON_SECRET && secret !== 'dev-cron-secret') {
+  if (!secretMatches(secret, process.env.CRON_SECRET)) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
 

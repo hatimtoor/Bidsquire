@@ -4,9 +4,12 @@
 // pipeline (send-url.ts) — so credits, duplicates, filters and webhooks all
 // behave as usual, and re-dispatching a partially-run auction is safe.
 //
-// Auth mirrors send-url.ts exactly (trusts adminId from the body; no JWT).
+// Auth mirrors send-url.ts: a signed-in admin, super admin or metro manager.
+// adminId / adminEmail come from the session; only a super admin may name
+// another admin in the body.
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { scrapeAuction, fireAuctionDispatcher } from '@/services/auctionDispatch';
+import { isSuperAdmin, requireUser } from '@/services/apiAuth';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
@@ -14,8 +17,17 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(405).json({ error: `Method ${req.method} Not Allowed` });
   }
 
+  const caller = requireUser(req, res, ['admin', 'super_admin', 'metro_manager']);
+  if (!caller) return;
+
   try {
-    const { auction_url, adminId, adminEmail } = req.body || {};
+    const { auction_url, adminId: requestedAdminId, adminEmail: requestedAdminEmail } = req.body || {};
+    const adminId: string =
+      isSuperAdmin(caller) && typeof requestedAdminId === 'string' && requestedAdminId ? requestedAdminId : caller.id;
+    const adminEmail: string | undefined =
+      isSuperAdmin(caller) && requestedAdminEmail
+        ? requestedAdminEmail
+        : adminId === caller.id ? caller.email || undefined : undefined;
     if (!auction_url || typeof auction_url !== 'string') {
       return res.status(400).json({ error: 'auction_url is required' });
     }
