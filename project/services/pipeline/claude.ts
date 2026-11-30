@@ -1,7 +1,7 @@
 // The pipeline's single doorway to Claude: send a prompt (optionally with
 // photos) and get the reply text back.
 import Anthropic from '@anthropic-ai/sdk';
-import { LIMITS } from './config';
+import { LIMITS, type ClaudeEffort } from './config';
 import { pipelineLog } from './http';
 import type { VisionImage } from './images';
 
@@ -40,6 +40,8 @@ export interface ClaudeRequest {
   model: string;
   prompt: string;
   imageSets?: ImageSet[];
+  /** How hard the model should think; leave unset for the model's default. */
+  effort?: ClaudeEffort;
 }
 
 /** True when Claude rejected the request itself (for example an unreadable photo). */
@@ -85,6 +87,8 @@ export async function askClaude(request: ClaudeRequest): Promise<string> {
       model: request.model,
       max_tokens: LIMITS.claudeMaxTokens,
       messages: [{ role: 'user', content }],
+      // Only sent when configured: older models reject the field.
+      ...(request.effort ? { output_config: { effort: request.effort } } : {}),
     });
   } catch (error) {
     throw asOutage(error) || error;
