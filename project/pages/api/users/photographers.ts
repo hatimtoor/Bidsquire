@@ -1,14 +1,18 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import { databaseService } from '@/services/database';
+import { requireUser } from '@/services/apiAuth';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method === 'GET') {
     try {
-      const { adminId } = req.query;
-      
+      const caller = requireUser(req, res, ['super_admin', 'admin']);
+      if (!caller) return;
+      // An admin can only list their own photographers; a super admin may pick.
+      const adminId = caller.role === 'super_admin' ? req.query.adminId : caller.id;
+
       if (!adminId || typeof adminId !== 'string') {
-        return res.status(400).json({ 
-          error: 'Admin ID is required.' 
+        return res.status(400).json({
+          error: 'Admin ID is required.'
         });
       }
 

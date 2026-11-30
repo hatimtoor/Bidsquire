@@ -1,0 +1,327 @@
+/**
+ * Tests for the pure steps of the local lot pipeline (services/pipeline).
+ * These lock in the behaviour ported from the n8n "HiBid Scraper v2" workflow.
+ */
+import {
+  buildHumanReviewResult,
+  buildPassedResult,
+  computePriceRange,
+  deriveMatchResult,
+  formatEstimate,
+  HUMAN_REVIEW_WARNING,
+  mergeConfidence,
+  parseJsonReply,
+  summarizeImageMatches,
+} from '@/services/pipeline/lotMath';
+import {
+  applyExclusionFilter,
+  buildSearchQuery,
+  cleanLotTitle,
+  deriveCategory,
+  normalizeScrapedLot,
+  parseSerperResults,
+} from '@/services/pipeline/lotText';
+import { cleanLotImageUrl, sniffImageType } from '@/services/pipeline/images';
+import type { AppraisalContext, EbaySearchResponse, SearchQuery } from '@/services/pipeline/types';
+
+jest.mock('@/services/itemDb', () => ({ itemDbService: {} }));
+
+const listings = (prices: number[]): EbaySearchResponse => ({
+  itemSummaries: prices.map((value, i) => ({
+    title: `Listing ${i}`,
+    itemWebUrl: `https://ebay.test/${i}`,
+    condition: 'Used',
+    price: { value: String(value) },
+  })),
+});
+
+const baseContext = (overrides: Partial<AppraisalContext> = {}): AppraisalContext => ({
+  title: 'Braided Utility Rope',
+  lotNumber: '5',
+  description: 'Braided Utility Rope',
+  category: 'Collectibles',
+  auctionName: 'Test Auction',
+  images: [],
+  mainImageUrl: '',
+  forgeryRiskLevel: 'none',
+  forgeryNotes: null,
+  authenticValueNotes: null,
+  replicaValueNotes: null,
+  matchType: 'category',
+  confidenceScore: 0.7,
+  matchNotes: '',
+  brand: null,
+  manufacturer: null,
+  makersMarks: null,
+  isExactMatchable: true,
+  fakeRiskLevel: 'none',
+  fakeRiskNotes: null,
+  ...computePriceRange(listings([10, 12, 14, 16]), listings([9, 11])),
+  confidenceLabel: 'merged',
+  survivingListingsCount: 1,
+  imageMatchAvailable: true,
+  imageAnalysis: 'Good condition',
+  ...overrides,
+});
+
+describe('cleanLotTitle', () => {
+  test('strips a "Lot # : 49901d -" prefix', () => {
+    expect(cleanLotTitle('Lot # : 49901d - 1921 Morgan Silver Dollar')).toBe('1921 Morgan Silver Dollar');
+  });
+
+  test('leaves a title with no lot prefix unchanged', () => {
+    expect(cleanLotTitle('NEW 50FT 3/8" BRAIDED UTITLITY ROPE BLUE')).toBe('NEW 50FT 3/8" BRAIDED UTITLITY ROPE BLUE');
+  });
+});
+
+describe('deriveCategory', () => {
+  test('picks the first matching category in priority order', () => {
+    expect(deriveCategory('1921 Morgan Silver Dollar')).toBe('Coins & Currency');
+    expect(deriveCategory('Rolex wristwatch')).toBe('Watches');
+    expect(deriveCategory('Diamond ring')).toBe('Jewelry');
+  });
+
+  test('falls back to Collectibles when nothing matches', () => {
+    expect(deriveCategory('Braided utility rope')).toBe('Collectibles');
+  });
+});
+
+describe('normalizeScrapedLot', () => {
+  test('uses the first image as main image when none is given', () => {
+    const lot = normalizeScrapedLot({ title: 'Lot 7 - Old Book', lot_number: '7', images: ['a.jpg', 'b.jpg'] });
+
+    expect(lot).toMatchObject({ title: 'Old Book', lotNumber: '7', category: 'Paper & Ephemera', mainImageUrl: 'a.jpg' });
+  });
+
+  test('tolerates a scrape with no images or title', () => {
+    const lot = normalizeScrapedLot({ images: 'not-an-array' });
+
+    expect(lot.title).toBe('');
+    expect(lot.images).toEqual([]);
+  });
+});
+
+describe('applyExclusionFilter', () => {
+  test('always excludes real estate, even with no settings', () => {
+    const result = applyExclusionFilter({ title: '40 acres vacant land', description: '' }, {});
+
+    expect(result.excluded).toBe(true);
+    expect(result.exclusionReason).toBe('real estate (matched: "acres")');
+  });
+
+  test('excludes furniture only when the org switched that filter on', () => {
+    const lot = { title: 'Oak dresser', description: '' };
+
+    expect(applyExclusionFilter(lot, {}).excluded).toBe(false);
+    expect(applyExclusionFilter(lot, { exclude_furniture: true }).exclusionReason).toBe(
+      'furniture (matched: "dresser")'
+    );
+  });
+});
+
+describe('buildSearchQuery', () => {
+  test('removes filler words and flags high fake-risk brands', () => {
+    const query = buildSearchQuery({ title: 'Vintage Rolex Submariner', description: '' });
+
+    expect(query.searchQuery).toBe('Rolex Submariner');
+    expect(query.fakeRisk).toBe('high');
+  });
+
+  test('marks signed or one-of-a-kind items as not exactly matchable', () => {
+    expect(buildSearchQuery({ title: 'Signed oil painting', description: '' }).isExactMatchable).toBe(false);
+    expect(buildSearchQuery({ title: 'Stanley thermos', description: '' }).isExactMatchable).toBe(true);
+  });
+});
+
+describe('parseSerperResults', () => {
+  test('flattens organic, shopping and people-also-ask hits', () => {
+    const { results, googleResultsText } = parseSerperResults({
+      organic: [{ link: 'https://a.test', title: 'A', snippet: 'sold for $20' }],
+      shopping: [{ link: 'https://b.test', title: 'B', price: '$25' }],
+      peopleAlsoAsk: [{ link: 'https://c.test', question: 'Worth?', snippet: 'About $22' }],
+    });
+
+    expect(results).toHaveLength(3);
+    expect(googleResultsText).toContain('B: Price: $25 (https://b.test)');
+  });
+
+  test('returns nothing when the search failed', () => {
+    expect(parseSerperResults(null)).toEqual({ results: [], googleResultsText: '' });
+  });
+});
+
+describe('parseJsonReply', () => {
+  test('reads JSON wrapped in a markdown fence', () => {
+    expect(parseJsonReply('```json\n{"a": 1}\n```')).toEqual({ a: 1 });
+  });
+
+  test('returns null for text that is not JSON', () => {
+    expect(parseJsonReply('I could not decide.')).toBeNull();
+    expect(parseJsonReply('')).toBeNull();
+  });
+});
+
+describe('deriveMatchResult', () => {
+  const query: SearchQuery = { searchQuery: 'rope', isExactMatchable: true, fakeRisk: 'none' };
+
+  test('is exact only when found and confidence is at least 0.9', () => {
+    expect(deriveMatchResult({ exactMatchFound: true, confidenceScore: 0.95 }, query).matchType).toBe('exact');
+    expect(deriveMatchResult({ exactMatchFound: true, confidenceScore: 0.8 }, query).matchType).toBe('category');
+    expect(deriveMatchResult({ exactMatchFound: false, confidenceScore: 0.4 }, query).matchType).toBe('none');
+  });
+
+  test('falls back to low confidence when the reply could not be parsed', () => {
+    const result = deriveMatchResult(null, { ...query, fakeRisk: 'high' });
+
+    expect(result).toMatchObject({ matchType: 'none', confidenceScore: 0.3, matchNotes: 'parse error', fakeRiskLevel: 'high' });
+  });
+});
+
+describe('summarizeImageMatches', () => {
+  test('averages the scores that pass the 0.6 gate', () => {
+    const outcome = summarizeImageMatches([0.9, 0.7, 0.2], true);
+
+    expect(outcome.imageMatchAvailable).toBe(true);
+    expect(outcome.survivingCount).toBe(2);
+    expect(outcome.imageScore).toBeCloseTo(0.8);
+  });
+
+  test('explains why no image match is available', () => {
+    expect(summarizeImageMatches([0.1, 0.3], true).confidenceNotes).toContain('All 2 eBay comparables failed');
+    expect(summarizeImageMatches([], false).confidenceNotes).toContain('No eBay comparables with images');
+  });
+});
+
+describe('mergeConfidence', () => {
+  const imageMatch = (imageScore: number) => ({
+    imageMatchAvailable: true,
+    imageScore,
+    survivingCount: 1,
+    confidenceNotes: null,
+  });
+
+  test('returns 0.99 when image and text both score 0.85 or more', () => {
+    expect(mergeConfidence(imageMatch(0.9), { textMatchScore: 0.9 }).confidenceScore).toBe(0.99);
+  });
+
+  test('weights image 60% and text 40% otherwise', () => {
+    const merged = mergeConfidence(imageMatch(0.7), { textMatchScore: 0.5 });
+
+    expect(merged.confidenceScore).toBeCloseTo(0.62);
+    expect(merged.confidenceLabel).toBe('merged — image 70%, text 50%');
+  });
+
+  test('caps text-only confidence at 0.4', () => {
+    const noImages = summarizeImageMatches([], false);
+
+    expect(mergeConfidence(noImages, { textMatchScore: 1 }).confidenceScore).toBe(0.4);
+    expect(mergeConfidence(noImages, { textMatchScore: 0.5 }).confidenceScore).toBe(0.25);
+    expect(mergeConfidence(noImages, null).confidenceScore).toBeCloseTo(0.15);
+  });
+});
+
+describe('computePriceRange', () => {
+  test('drops prices below a quarter of the median', () => {
+    const range = computePriceRange(listings([100, 2, 110, 120, 90]), listings([80, 95]));
+
+    expect(range.removedPrices).toEqual([2]);
+    expect(range.trimmedPrices).toEqual([90, 100, 110, 120]);
+    expect(range.trimmedMedian).toBe(110);
+    expect(range.priceRangeLabel).toBe('$90 – $120');
+    expect(range.activeRangeLabel).toBe('$80 – $95');
+    expect(range.removalReason).toBe('Removed 1 prices below cluster threshold of $25.00');
+  });
+
+  test('handles no eBay results at all', () => {
+    const range = computePriceRange({}, {});
+
+    expect(range).toMatchObject({
+      rawPrices: [],
+      trimmedMin: 0,
+      trimmedMax: 0,
+      trimmedMedian: 0,
+      priceRangeLabel: 'No sold data',
+      activeRangeLabel: 'No active listings',
+      removalReason: 'No outliers removed',
+      referenceUrls: [],
+    });
+  });
+
+  test('keeps at most six reference listings', () => {
+    const range = computePriceRange(listings([10, 11, 12, 13, 14, 15, 16, 17]), {});
+
+    expect(range.referenceUrls).toHaveLength(6);
+    expect(range.referenceUrls[0]).toMatchObject({ platform: 'ebay', soldPrice: 10 });
+  });
+});
+
+describe('final results', () => {
+  test('a passed appraisal carries the estimate, verdict and top three comps', () => {
+    const result = buildPassedResult(
+      baseContext(),
+      { estimateMin: 10, estimateMax: 18, description: 'A rope.', fakeRisk: 'none' },
+      { verdict: 'A', verdictNotes: 'Well grounded', passed: true },
+      1
+    );
+
+    expect(result.needsHumanReview).toBe(false);
+    expect(result.criticVerdict).toBe('A');
+    expect(result.topComps).toHaveLength(3);
+    expect(result.warnings).toEqual([]);
+    expect(formatEstimate(result)).toBe('$10 – $18');
+    expect(result.aiResponse).toBe('A rope. | Estimate: $10 – $18 | Match: category (0.7)');
+  });
+
+  test('warns about forgery risk, low confidence and missing photo verification', () => {
+    const ctx = baseContext({
+      forgeryRiskLevel: 'high',
+      forgeryNotes: 'Often replicated',
+      fakeRiskLevel: 'high',
+      confidenceScore: 0.2,
+      imageMatchAvailable: false,
+    });
+
+    const result = buildPassedResult(ctx, { estimateMin: 5, estimateMax: 50 }, { verdict: 'C', passed: true }, 2);
+
+    expect(result.warnings).toHaveLength(4);
+    expect(result.warnings[0]).toBe('Forgery risk (high): Often replicated');
+    expect(result.warnings[2]).toContain('Low match confidence (20%)');
+  });
+
+  test('a twice-rejected appraisal is verdict D and flagged for a person', () => {
+    const result = buildHumanReviewResult(
+      baseContext(),
+      { estimateMin: 1, estimateMax: 2, description: 'Unsure.' },
+      { verdict: 'D', passed: false, failureReason: 'No usable comparables' }
+    );
+
+    expect(result).toMatchObject({
+      needsHumanReview: true,
+      criticVerdict: 'D',
+      criticNotes: 'No usable comparables',
+      warnings: [HUMAN_REVIEW_WARNING],
+      aiResponse: 'Unsure. | FAILED CRITIC REVIEW: No usable comparables',
+    });
+  });
+});
+
+describe('image helpers', () => {
+  test('recognises supported formats by their leading bytes', () => {
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(12)]);
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.alloc(12)]);
+    const webp = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), Buffer.alloc(4)]);
+
+    expect(sniffImageType(jpeg)).toBe('image/jpeg');
+    expect(sniffImageType(png)).toBe('image/png');
+    expect(sniffImageType(webp)).toBe('image/webp');
+  });
+
+  test('rejects an HTML error page served in place of an image', () => {
+    expect(sniffImageType(Buffer.from('<html><body>Access denied</body></html>'))).toBeNull();
+  });
+
+  test('strips HiBid thumbnail sizing from an image URL', () => {
+    expect(cleanLotImageUrl('https://cdn.hibid.test/img.jpg?h=150&w=150')).toBe('https://cdn.hibid.test/img.jpg');
+    expect(cleanLotImageUrl('https://cdn.hibid.test/img.jpg?v=2&w=150&h=150')).toBe('https://cdn.hibid.test/img.jpg?v=2');
+  });
+});

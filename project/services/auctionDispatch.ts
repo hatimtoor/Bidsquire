@@ -1,11 +1,15 @@
 // Shared whole-auction dispatch helpers. Used by the admin flow
 // (pages/api/webhook/send-auction.ts) and the Metro Manager flow
-// (pages/api/metro/auctions.ts). The n8n Auction Dispatcher feeds every lot
-// through the normal per-lot pipeline (send-url), so credits/duplicates/filters
-// all behave as usual and re-dispatch is safe.
+// (pages/api/metro/auctions.ts). The dispatcher feeds every lot through the
+// normal per-lot path, so credits/duplicates/filters all behave as usual and
+// re-dispatch is safe. With PIPELINE_MODE=local the dispatcher is a job on this
+// server; otherwise it is the n8n "Auction Dispatcher" workflow.
+import { HIBID_SCRAPER_BASE, N8N_AUCTION_DISPATCH_URL, pipelineMode } from '@/services/pipeline/config';
+import { enqueueJob } from '@/services/pipeline/jobs';
+import { ensurePipelineWorker } from '@/services/pipeline/worker';
 
-const SCRAPER_URL = 'https://hibid-seven.vercel.app/api/scrape-auction';
-const DISPATCHER_URL = 'https://sorcer.app.n8n.cloud/webhook/auction-dispatch';
+const N8N_ACK_TIMEOUT_MS = 10_000;
+const AUCTION_JOB_ATTEMPTS = 3;
 
 export interface ScrapedAuction {
   auctionName: string;
@@ -18,7 +22,7 @@ export interface ScrapedAuction {
 export async function scrapeAuction(auctionUrl: string): Promise<ScrapedAuction | null> {
   let scrape: any = null;
   try {
-    const res = await fetch(`${SCRAPER_URL}?url=${encodeURIComponent(auctionUrl)}`);
+    const res = await fetch(`${HIBID_SCRAPER_BASE}/api/scrape-auction?url=${encodeURIComponent(auctionUrl)}`);
     if (res.ok) {
       scrape = await res.json();
     } else {
@@ -38,17 +42,19 @@ export async function scrapeAuction(auctionUrl: string): Promise<ScrapedAuction 
   return { auctionName, totalLots, lots: scrape.lots };
 }
 
-// Fire-and-forget the n8n dispatcher (bounded to 10s; it acks fast with
-// dispatch_started and keeps working in the background).
-export async function fireAuctionDispatcher(payload: {
+interface DispatchRequest {
   auctionUrl: string;
   adminId: string;
   adminEmail?: string;
-}): Promise<void> {
+}
+
+// Legacy path: fire-and-forget the n8n dispatcher (bounded to 10s; it acks fast
+// with dispatch_started and keeps working in the background).
+async function fireN8nDispatcher(payload: DispatchRequest): Promise<void> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), N8N_ACK_TIMEOUT_MS);
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10_000);
-    await fetch(DISPATCHER_URL, {
+    const response = await fetch(N8N_AUCTION_DISPATCH_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -57,11 +63,27 @@ export async function fireAuctionDispatcher(payload: {
         adminEmail: payload.adminEmail,
       }),
       signal: controller.signal,
-    })
-      .then((r) => console.log(`[auctionDispatch] dispatcher acked: ${r.status}`))
-      .catch((err) => console.error('[auctionDispatch] dispatcher error:', err?.message || err))
-      .finally(() => clearTimeout(timeout));
-  } catch (e) {
-    console.error('[auctionDispatch] dispatch failed:', e);
+    });
+    console.info(`[auctionDispatch] dispatcher acked: ${response.status}`);
+  } catch (err) {
+    console.error('[auctionDispatch] dispatcher error:', err instanceof Error ? err.message : err);
+  } finally {
+    clearTimeout(timeout);
   }
+}
+
+// Start dispatching every lot of an auction. Returns as soon as the work is
+// handed off; lots then flow through the normal per-lot pipeline.
+export async function fireAuctionDispatcher(payload: DispatchRequest): Promise<void> {
+  if (pipelineMode() !== 'local') {
+    await fireN8nDispatcher(payload);
+    return;
+  }
+  await enqueueJob({
+    kind: 'auction',
+    adminId: payload.adminId,
+    payload: { ...payload },
+    maxAttempts: AUCTION_JOB_ATTEMPTS,
+  });
+  ensurePipelineWorker();
 }
