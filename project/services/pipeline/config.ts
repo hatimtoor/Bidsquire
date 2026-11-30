@@ -59,6 +59,7 @@ export const THRESHOLDS = {
   textOnlyFactor: 0.5,
   textOnlyCap: 0.4,
   outlierMedianFraction: 0.25,
+  outlierMedianMultiple: 4,
   highPriorityAbove: 200,
   mediumPriorityAbove: 50,
   lowConfidenceWarning: 0.5,
