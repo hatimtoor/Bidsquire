@@ -4,7 +4,7 @@
 // directly instead of over the app's own HTTP API.
 import { itemDbService } from '@/services/itemDb';
 import { askClaude, isClaudeBadRequest } from './claude';
-import { MODELS } from './config';
+import { EFFORT, MODELS } from './config';
 import { errorMessage, mapWithConcurrency, pipelineLog } from './http';
 import {
   fetchComparableImages,
@@ -110,6 +110,7 @@ async function scoreComparable(lotImages: VisionImage[], listing: ComparableList
   try {
     const reply = await askClaude({
       model: MODELS.imageMatch,
+      effort: EFFORT.imageMatch,
       prompt: BLIND_IMAGE_MATCH_PROMPT,
       imageSets: [
         { label: 'First set of images:', images: lotImages },

@@ -29,6 +29,22 @@ export const MODELS = {
   imageAnalysis: process.env.PIPELINE_IMAGE_ANALYSIS_MODEL || 'claude-opus-4-5',
 };
 
+export type ClaudeEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+const EFFORT_LEVELS: ClaudeEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+function effortFromEnv(name: string): ClaudeEffort | undefined {
+  const value = (process.env[name] || '').trim().toLowerCase() as ClaudeEffort;
+  return EFFORT_LEVELS.includes(value) ? value : undefined;
+}
+
+/**
+ * Optional thinking effort per role. Unset means the model's own default.
+ * Newer models always think, so a low effort keeps simple checks cheap.
+ */
+export const EFFORT = {
+  imageMatch: effortFromEnv('PIPELINE_IMAGE_MATCH_EFFORT'),
+};
+
 export const LIMITS = {
   /** Lots processed at the same time by the in-process worker. */
   concurrency: intFromEnv('PIPELINE_CONCURRENCY', 3),
@@ -41,7 +57,8 @@ export const LIMITS = {
   retryBackoffMs: 60_000,
   /** How long the worker stops taking jobs after Claude rejects our key or balance. */
   outagePauseMs: 10 * 60 * 1000,
-  claudeMaxTokens: 4096,
+  /** Room for the reply plus any thinking; only tokens actually produced are billed. */
+  claudeMaxTokens: 16000,
   comparableListings: 5,
   imagesPerComparable: 3,
   /** item_db returns at most this many re-hosted lot photos. */
