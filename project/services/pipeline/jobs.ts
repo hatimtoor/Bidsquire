@@ -129,6 +129,24 @@ export async function failJob(id: string, error: string, retry: boolean): Promis
 }
 
 /**
+ * Put a job back in the queue after a failure that was not its fault (an
+ * outage of a service every lot needs). The run does not count as an attempt.
+ */
+export async function deferJob(id: string, error: string, delayMs: number): Promise<void> {
+  await query(
+    `UPDATE pipeline_jobs
+     SET status = 'queued',
+         locked_at = NULL,
+         attempts = GREATEST(attempts - 1, 0),
+         last_error = $2,
+         run_after = NOW() + ($3 || ' milliseconds')::interval,
+         updated_at = NOW()
+     WHERE id = $1`,
+    [id, error.slice(0, MAX_ERROR_CHARS), String(delayMs)]
+  );
+}
+
+/**
  * Recover jobs whose worker died mid-run (deploy or crash). Jobs with attempts
  * left go back in the queue; the rest are returned as failed for clean-up.
  */

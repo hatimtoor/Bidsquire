@@ -39,6 +39,8 @@ export const LIMITS = {
   workerTickMs: 5_000,
   summaryIntervalMs: 10 * 60 * 1000,
   retryBackoffMs: 60_000,
+  /** How long the worker stops taking jobs after Claude rejects our key or balance. */
+  outagePauseMs: 10 * 60 * 1000,
   claudeMaxTokens: 4096,
   comparableListings: 5,
   imagesPerComparable: 3,
