@@ -1,6 +1,7 @@
 
 import { NextApiRequest, NextApiResponse } from 'next';
 import { databaseService } from '@/services/database';
+import { secretMatches } from '@/services/apiAuth';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
@@ -11,9 +12,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   try {
     const { secret, email, name, auction } = req.body;
 
-    // 1. Validate Secret
-    const expectedSecret = process.env.CROSS_APP_SECRET || 'temporary-dev-secret-change-me';
-    if (secret !== expectedSecret) {
+    // 1. Validate Secret. Refuses everything when CROSS_APP_SECRET is unset.
+    if (!secretMatches(secret, process.env.CROSS_APP_SECRET)) {
       console.warn(`[Provision] Unauthorized attempt from ${req.socket.remoteAddress}`);
       return res.status(401).json({ error: 'Unauthorized' });
     }

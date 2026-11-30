@@ -4,8 +4,7 @@
 // header (same pattern as pages/api/item-db/*.ts).
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { databaseService } from '@/services/database';
-
-const INTERNAL_SECRET = process.env.INTERNAL_API_SECRET;
+import { isInternalRequest } from '@/services/apiAuth';
 
 // No org, or no saved row -> nothing is excluded (everything included).
 const DEFAULTS = {
@@ -17,7 +16,7 @@ const DEFAULTS = {
 };
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
-  if (req.headers['x-internal-secret'] !== INTERNAL_SECRET) {
+  if (!isInternalRequest(req)) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
   if (req.method !== 'GET') {

@@ -1,4 +1,5 @@
 import { NextApiRequest, NextApiResponse } from 'next';
+import { requireUser } from '@/services/apiAuth';
 
 /**
  * Researcher Progression Webhook API Route
@@ -14,6 +15,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
+
+  if (!requireUser(req, res)) return;
 
   try {
     const { itemData } = req.body;
@@ -36,7 +39,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       console.log('⚠️ Could not fetch admin email, using fallback');
     }
 
-    console.log('📤 Researcher Progression: Sending data to 3rd N8N webhook:', itemData);
     console.log('🔬 Researcher data being sent:', {
       researcherEstimate: itemData.researcherEstimate,
       researcherDescription: itemData.researcherDescription,

@@ -3,11 +3,10 @@
 // n8n sends action= to tell us which stage it's writing.
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { itemDbService } from '@/services/itemDb';
-
-const INTERNAL_SECRET = process.env.INTERNAL_API_SECRET;
+import { isInternalRequest } from '@/services/apiAuth';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
-  if (req.headers['x-internal-secret'] !== INTERNAL_SECRET) {
+  if (!isInternalRequest(req)) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
   if (req.method !== 'POST') {

@@ -5,18 +5,10 @@ const nextConfig = {
   // Ensure static files are served properly
   assetPrefix: process.env.NODE_ENV === 'production' ? '' : '',
   images: {
-    domains: ['localhost', '127.0.0.1', 'bidsquire.com', 'admin.bidsquire.com'],
+    // Images are served unoptimized (the browser loads them directly), so the
+    // server never fetches remote image URLs. No wildcard hosts.
+    domains: ['bidsquire.com', 'admin.bidsquire.com'],
     unoptimized: true,
-    remotePatterns: [
-      {
-        protocol: 'http',
-        hostname: '**',
-      },
-      {
-        protocol: 'https',
-        hostname: '**',
-      },
-    ],
   },
   // Enable static exports for better Docker performance
   trailingSlash: false,

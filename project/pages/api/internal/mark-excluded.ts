@@ -6,11 +6,10 @@
 // not refunded again (see markItemExcluded, shared with the local pipeline).
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { markItemExcluded } from '@/services/pipeline/itemWrites';
-
-const INTERNAL_SECRET = process.env.INTERNAL_API_SECRET;
+import { isInternalRequest } from '@/services/apiAuth';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
-  if (req.headers['x-internal-secret'] !== INTERNAL_SECRET) {
+  if (!isInternalRequest(req)) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
   if (req.method !== 'POST') {

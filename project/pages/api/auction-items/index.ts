@@ -1,9 +1,16 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import { databaseService } from '@/services/database';
 import { verifyToken } from '@/services/auth';
+import { getSessionUser, isInternalRequest } from '@/services/apiAuth';
 import { notifyAuctionFetched, notifyItemsWon, notifyAssignedToPhotographer, notifyPhotosUploaded, notifyAdminReview, notifyItemFinalized } from '@/services/lead-notifications';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+  // Every method needs a signed-in user or an internal (server-to-server) call.
+  const sessionUser = getSessionUser(req);
+  if (!sessionUser && !isInternalRequest(req)) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+
   if (req.method === 'GET') {
     try {
       const decoded: any = verifyToken(req);
@@ -19,8 +26,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         // Scoped to org; also include legacy items created before org was assigned (by admin_id)
         items = await databaseService.getAuctionItemsByOrg(orgId, tokenUserId);
       } else {
-        // No org assigned yet — fall back to admin_id scoping for legacy accounts
-        const { userId, userRole } = req.query;
+        // No org assigned yet — fall back to admin_id scoping for legacy accounts.
+        // A signed-in caller is always scoped to their own id; only an internal
+        // call may name the userId.
+        const { userRole } = req.query;
+        const userId = sessionUser ? sessionUser.id : req.query.userId;
         if (userId) {
           if (userRole === 'photographer') {
             const user = await databaseService.getUserById(userId as string);
@@ -88,7 +98,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       }
 
        const updates = req.body;
-       console.log('🔄 API PUT /api/auction-items called:', { id, updates });
 
        // Check specific status transitions for credit deduction
        if (updates.status === 'research2') {
@@ -134,7 +143,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const prevStatus = currentItem?.status;
 
       const updatedItem = await databaseService.updateAuctionItem(id, updates);
-      console.log('📥 Database update result:', updatedItem);
 
       if (updatedItem) {
         // Server-side notifications on every status transition

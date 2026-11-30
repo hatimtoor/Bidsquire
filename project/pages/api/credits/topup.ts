@@ -1,8 +1,12 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import { databaseService } from '@/services/database';
+import { requireUser } from '@/services/apiAuth';
 
+// Manual credit top-up: super admin only.
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method === 'POST') {
+    const caller = requireUser(req, res, ['super_admin']);
+    if (!caller) return;
     try {
       const { userId, amount, description, expiresInDays } = req.body;
 

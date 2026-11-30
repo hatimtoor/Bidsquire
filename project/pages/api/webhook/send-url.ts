@@ -4,6 +4,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { submitLot, type SubmitLotFailureCode } from '@/services/pipeline/submitLot';
 import { ensurePipelineWorker } from '@/services/pipeline/worker';
+import { isSuperAdmin, requireUser } from '@/services/apiAuth';
 
 const HTTP_STATUS: Record<SubmitLotFailureCode, number> = {
   INVALID_URL: 400,
@@ -18,8 +19,19 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(405).json({ error: `Method ${req.method} Not Allowed` });
   }
 
+  const caller = requireUser(req, res, ['admin', 'super_admin', 'metro_manager']);
+  if (!caller) return;
+
   try {
-    const { url_main, adminId, adminEmail } = req.body || {};
+    const { url_main, adminId: requestedAdminId, adminEmail: requestedAdminEmail } = req.body || {};
+    // The lot is charged to the session user. Only a super admin may submit on
+    // behalf of another admin (adminId / adminEmail in the body).
+    const adminId: string =
+      isSuperAdmin(caller) && typeof requestedAdminId === 'string' && requestedAdminId ? requestedAdminId : caller.id;
+    const adminEmail: string | undefined =
+      isSuperAdmin(caller) && requestedAdminEmail
+        ? requestedAdminEmail
+        : adminId === caller.id ? caller.email || undefined : undefined;
     if (!url_main || typeof url_main !== 'string') {
       return res.status(400).json({ error: 'url_main is required' });
     }

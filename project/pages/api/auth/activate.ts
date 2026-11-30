@@ -50,7 +50,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
 
     const payload = JSON.parse(Buffer.from(payloadBase64, 'base64').toString());
-    console.log('[Activate] Decoded Payload:', JSON.stringify(payload, null, 2));
 
     if (Date.now() > payload.exp) {
       return res.status(401).json({ error: 'Token has expired' });
@@ -146,7 +145,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          secret: process.env.CROSS_APP_SECRET || 'temporary-dev-secret-change-me',
+          // `secret` is CROSS_APP_SECRET, checked non-empty above (activation
+          // refuses without it), so no default value is ever sent.
+          secret,
           email: email,
         }),
       });

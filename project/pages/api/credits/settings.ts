@@ -1,8 +1,11 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import { databaseService } from '@/services/database';
+import { requireUser } from '@/services/apiAuth';
 
+// GET: any signed-in user. PUT: super admin only; updatedBy is the session user.
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method === 'GET') {
+    if (!requireUser(req, res)) return;
     try {
       // Get credit settings
       const settings = await databaseService.getCreditSettings();
@@ -19,13 +22,17 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       });
     }
   } else if (req.method === 'PUT') {
+    const caller = requireUser(req, res, ['super_admin']);
+    if (!caller) return;
     try {
-      const { settings, updatedBy } = req.body;
-      
+      // updatedBy in the body is still accepted but ignored: the editor is the session user.
+      const { settings } = req.body || {};
+      const updatedBy = caller.id;
+
       // Validate input
-      if (!settings || !updatedBy) {
-        return res.status(400).json({ 
-          error: 'Settings and updatedBy are required.' 
+      if (!settings) {
+        return res.status(400).json({
+          error: 'Settings are required.'
         });
       }
 
