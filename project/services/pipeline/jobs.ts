@@ -148,6 +148,22 @@ export async function releaseStaleJobs(): Promise<PipelineJob[]> {
   return released.filter((job) => job.status === 'failed');
 }
 
+/**
+ * Called once when the worker starts. This server runs a single worker, so any
+ * job still marked running was cut off by a restart: put it straight back in
+ * the queue, and do not count the interrupted run as an attempt.
+ */
+export async function requeueInterruptedJobs(): Promise<number> {
+  await ensureJobsTable();
+  const rows = await query(
+    `UPDATE pipeline_jobs
+     SET status = 'queued', locked_at = NULL, attempts = GREATEST(attempts - 1, 0), updated_at = NOW()
+     WHERE status = 'running'
+     RETURNING id`
+  );
+  return rows.length;
+}
+
 export async function hasActiveJobForItem(itemId: string): Promise<boolean> {
   await ensureJobsTable();
   const rows = await query(

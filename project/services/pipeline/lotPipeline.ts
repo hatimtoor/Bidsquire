@@ -25,7 +25,13 @@ import {
   parseJsonReply,
   summarizeImageMatches,
 } from './lotMath';
-import { applyExclusionFilter, buildSearchQuery, normalizeScrapedLot, parseSerperResults } from './lotText';
+import {
+  applyExclusionFilter,
+  buildSearchQuery,
+  ebayQueryCandidates,
+  normalizeScrapedLot,
+  parseSerperResults,
+} from './lotText';
 import {
   appraiserPrompt,
   appraiserRetryPrompt,
@@ -240,7 +246,9 @@ export async function runLotPipeline(input: LotJobInput): Promise<LotOutcome> {
   const downloaded = await rehostLotImages(itemDbItemId, lot.images);
   const lotImages = await loadLotImagesForVision(itemDbItemId, downloaded);
 
-  const { sold, active } = await searchEbayComparables(query.searchQuery);
+  const { sold, active, queryUsed: ebayQuery } = await searchEbayComparables(
+    ebayQueryCandidates(query.searchQuery)
+  );
   const comparables = await fetchComparableImages(sold.itemSummaries || []);
 
   const imageMatch = await matchImages(lotImages, comparables);
@@ -256,7 +264,7 @@ export async function runLotPipeline(input: LotJobInput): Promise<LotOutcome> {
     trimmedMedian: prices.trimmedMedian,
     removedPrices: prices.removedPrices,
     removalReason: prices.removalReason,
-    searchQueryUsed: query.searchQuery,
+    searchQueryUsed: ebayQuery,
   });
   if (prices.referenceUrls.length > 0) {
     await itemDbService.saveReferenceUrls(itemDbItemId, prices.referenceUrls);

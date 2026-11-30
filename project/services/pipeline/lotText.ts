@@ -161,6 +161,32 @@ export function buildSearchQuery(lot: Pick<NormalizedLot, 'title' | 'description
   };
 }
 
+const QUERY_FILLER_WORDS = new Set([
+  'a', 'an', 'and', 'the', 'of', 'with', 'has', 'have', 'at', 'in', 'on', 'for', 'to', 'is', 'as',
+  'new', 'old', 'used', 'nice', 'lot', 'lots', 'group', 'box', 'bag', 'set', 'pair', 'misc', 'assorted',
+  'large', 'small', 'big', 'little', 'top', 'chip', 'empty', 'see', 'pics', 'photos', 'item', 'items',
+]);
+const FALLBACK_QUERY_WORDS = [5, 3, 2];
+
+/**
+ * Phrases to try on eBay, most specific first: the full search query, then
+ * shorter versions made of its first few meaningful words (punctuation, filler
+ * words and bare numbers removed). Used when the full title finds nothing.
+ */
+export function ebayQueryCandidates(searchQuery: string): string[] {
+  const words = searchQuery
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((word) => word.length > 1 && !QUERY_FILLER_WORDS.has(word) && !/^\d+$/.test(word));
+  const candidates = [searchQuery.trim()];
+  for (const count of FALLBACK_QUERY_WORDS) {
+    const shorter = words.slice(0, count).join(' ');
+    if (shorter && !candidates.includes(shorter) && words.length >= count) candidates.push(shorter);
+  }
+  return candidates.filter(Boolean);
+}
+
 interface SerperResponse {
   organic?: Array<{ link?: string; title?: string; snippet?: string }>;
   shopping?: Array<{ link?: string; title?: string; price?: string }>;

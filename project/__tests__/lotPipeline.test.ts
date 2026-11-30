@@ -18,6 +18,7 @@ import {
   buildSearchQuery,
   cleanLotTitle,
   deriveCategory,
+  ebayQueryCandidates,
   normalizeScrapedLot,
   parseSerperResults,
 } from '@/services/pipeline/lotText';
@@ -133,6 +134,25 @@ describe('buildSearchQuery', () => {
   });
 });
 
+describe('ebayQueryCandidates', () => {
+  test('offers shorter phrases without filler words, numbers or punctuation', () => {
+    expect(ebayQueryCandidates('NEW 50FT 3/8" BRAIDED UTITLITY ROPE BLUE')).toEqual([
+      'NEW 50FT 3/8" BRAIDED UTITLITY ROPE BLUE',
+      '50ft braided utitlity rope blue',
+      '50ft braided utitlity',
+      '50ft braided',
+    ]);
+  });
+
+  test('does not repeat the original phrase or pad a short one', () => {
+    expect(ebayQueryCandidates('kids drum')).toEqual(['kids drum']);
+    expect(ebayQueryCandidates('LARGE GLASS BOTTLE HAS CHIP AT TOP')).toEqual([
+      'LARGE GLASS BOTTLE HAS CHIP AT TOP',
+      'glass bottle',
+    ]);
+  });
+});
+
 describe('parseSerperResults', () => {
   test('flattens organic, shopping and people-also-ask hits', () => {
     const { results, googleResultsText } = parseSerperResults({
@@ -221,15 +241,15 @@ describe('mergeConfidence', () => {
 });
 
 describe('computePriceRange', () => {
-  test('drops prices below a quarter of the median', () => {
-    const range = computePriceRange(listings([100, 2, 110, 120, 90]), listings([80, 95]));
+  test('drops prices below a quarter of the median or above four times it', () => {
+    const range = computePriceRange(listings([100, 2, 110, 120, 90, 2000]), listings([80, 95]));
 
-    expect(range.removedPrices).toEqual([2]);
+    expect(range.removedPrices).toEqual([2, 2000]);
     expect(range.trimmedPrices).toEqual([90, 100, 110, 120]);
     expect(range.trimmedMedian).toBe(110);
     expect(range.priceRangeLabel).toBe('$90 – $120');
     expect(range.activeRangeLabel).toBe('$80 – $95');
-    expect(range.removalReason).toBe('Removed 1 prices below cluster threshold of $25.00');
+    expect(range.removalReason).toBe('Removed 2 prices outside the cluster of $27.50 to $440.00');
   });
 
   test('handles no eBay results at all', () => {

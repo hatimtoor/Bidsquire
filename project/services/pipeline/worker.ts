@@ -7,7 +7,15 @@ import { PermanentJobError, runAuctionJob, type AuctionJobPayload } from './auct
 import { LIMITS, pipelineMode } from './config';
 import { errorMessage, pipelineLog } from './http';
 import { markLotFailed } from './itemWrites';
-import { claimJobs, completeJob, failJob, releaseStaleJobs, touchJob, type PipelineJob } from './jobs';
+import {
+  claimJobs,
+  completeJob,
+  failJob,
+  releaseStaleJobs,
+  requeueInterruptedJobs,
+  touchJob,
+  type PipelineJob,
+} from './jobs';
 import { runLotPipeline } from './lotPipeline';
 import type { LotJobInput } from './types';
 
@@ -93,6 +101,10 @@ export function ensurePipelineWorker(): void {
 
   const state: WorkerState = { active: 0, ticking: false, tickCount: 0 };
   globalRef.__bidsquirePipelineWorker = state;
+
+  requeueInterruptedJobs()
+    .then((count) => count > 0 && pipelineLog.info(`re-queued ${count} jobs interrupted by a restart`))
+    .catch((error) => pipelineLog.error('could not re-queue interrupted jobs', errorMessage(error)));
 
   setInterval(() => void tick(state), LIMITS.workerTickMs).unref();
   setInterval(() => {

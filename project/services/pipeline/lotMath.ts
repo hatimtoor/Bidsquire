@@ -145,10 +145,14 @@ export function computePriceRange(sold: EbaySearchResponse, active: EbaySearchRe
   const rawPrices = sortedPrices(sold);
   const activePrices = sortedPrices(active);
 
+  // Keep the cluster around the median: drop prices far below it (parts,
+  // accessories) and far above it (a rare variant or an optimistic seller).
   const median = rawPrices.length > 0 ? rawPrices[Math.floor(rawPrices.length / 2)] : 0;
   const clusterThreshold = median * THRESHOLDS.outlierMedianFraction;
-  const trimmedPrices = rawPrices.filter((p) => p >= clusterThreshold);
-  const removedPrices = rawPrices.filter((p) => p < clusterThreshold);
+  const clusterCeiling = median * THRESHOLDS.outlierMedianMultiple;
+  const inCluster = (p: number) => p >= clusterThreshold && p <= clusterCeiling;
+  const trimmedPrices = rawPrices.filter(inCluster);
+  const removedPrices = rawPrices.filter((p) => !inCluster(p));
 
   const trimmedMin = trimmedPrices.length > 0 ? Math.min(...trimmedPrices) : 0;
   const trimmedMax = trimmedPrices.length > 0 ? Math.max(...trimmedPrices) : 0;
@@ -176,7 +180,7 @@ export function computePriceRange(sold: EbaySearchResponse, active: EbaySearchRe
     removedPrices,
     removalReason:
       removedPrices.length > 0
-        ? `Removed ${removedPrices.length} prices below cluster threshold of $${clusterThreshold.toFixed(2)}`
+        ? `Removed ${removedPrices.length} prices outside the cluster of $${clusterThreshold.toFixed(2)} to $${clusterCeiling.toFixed(2)}`
         : 'No outliers removed',
     activePrices,
     priceRangeLabel: rangeLabel(trimmedPrices, 'No sold data'),

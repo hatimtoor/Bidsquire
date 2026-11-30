@@ -97,17 +97,32 @@ async function searchEbay(params: Record<string, string>): Promise<EbaySearchRes
 }
 
 /**
- * The two eBay searches the workflow ran. The Browse API has no sold-items
- * search, so the "sold" set is the highest-priced current listings, exactly as
- * in n8n; the "active" set is the cheapest fixed-price listings.
+ * eBay comparables for a lot. The Browse API has no sold-items search, so the
+ * "sold" set is the current listings eBay ranks as the best match for the
+ * phrase, and the "active" set is the best-matching fixed-price listings.
+ *
+ * (The n8n workflow sorted the first set by highest price and the second by
+ * lowest, which for a generic title returned the dearest and cheapest things
+ * sharing a word with it rather than similar items.)
+ *
+ * `queries` are tried in order until one returns listings, so a misspelled or
+ * over-specific title falls back to a simpler phrase.
  */
-export async function searchEbayComparables(searchQuery: string): Promise<{
+export async function searchEbayComparables(queries: string[]): Promise<{
   sold: EbaySearchResponse;
   active: EbaySearchResponse;
+  queryUsed: string;
 }> {
-  const [sold, active] = await Promise.all([
-    searchEbay({ q: searchQuery, sort: '-price', limit: '20' }),
-    searchEbay({ q: searchQuery, filter: 'buyingOptions:{FIXED_PRICE|BEST_OFFER}', sort: 'price', limit: '10' }),
-  ]);
-  return { sold, active };
+  let sold: EbaySearchResponse = {};
+  let queryUsed = queries[0] || '';
+  for (const query of queries) {
+    if (!query) continue;
+    queryUsed = query;
+    sold = await searchEbay({ q: query, limit: '20' });
+    if ((sold.itemSummaries || []).length > 0) break;
+  }
+  const active = queryUsed
+    ? await searchEbay({ q: queryUsed, filter: 'buyingOptions:{FIXED_PRICE|BEST_OFFER}', limit: '10' })
+    : {};
+  return { sold, active, queryUsed };
 }
