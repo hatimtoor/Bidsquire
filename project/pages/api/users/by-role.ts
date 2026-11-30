@@ -1,9 +1,12 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import { databaseService } from '@/services/database';
+import { requireUser } from '@/services/apiAuth';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method === 'GET') {
     try {
+      // Lists users across every org, so it is for super admins only.
+      if (!requireUser(req, res, ['super_admin'])) return;
       const { role } = req.query;
       
       if (!role || typeof role !== 'string') {
