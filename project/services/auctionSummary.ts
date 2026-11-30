@@ -63,8 +63,30 @@ function verdictBadge(verdict: unknown): string {
 }
 
 function confidenceScore(item: any): number {
-  const num = Number(item?.final_data?.confidenceScore);
+  const raw = item?.final_data?.confidenceScore;
+  if (raw === null || raw === undefined || raw === '') return NaN;
+  const num = Number(raw);
   return Number.isFinite(num) ? num : NaN;
+}
+
+/**
+ * Admins listed in SUMMARY_INCLUDE_ALL_ADMIN_IDS (comma-separated user ids) get
+ * every valued lot in their summary, each labelled with its confidence, instead
+ * of only the lots at or above the usual confidence threshold.
+ */
+function includesEveryValuedLot(adminId: string): boolean {
+  return (process.env.SUMMARY_INCLUDE_ALL_ADMIN_IDS || '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean)
+    .includes(adminId);
+}
+
+function confidenceLabel(item: any): string {
+  const score = confidenceScore(item);
+  if (!Number.isFinite(score)) return '';
+  const color = score >= MIN_CONFIDENCE_TO_INCLUDE ? '#374151' : '#b45309';
+  return `<span style="color:${color};font-size:13px">Confidence ${Math.round(score * 100)}%</span>`;
 }
 
 function compsHtml(item: any): string {
@@ -97,7 +119,7 @@ function buildItemHtml(item: any, origin: string): string {
   return `
     <div style="border-top:1px solid #e5e7eb;padding:16px 0">
       <div style="font-size:17px;font-weight:700;color:#111111">LOT ${lot} — ${name}</div>
-      <div style="margin:6px 0;font-size:15px">Estimate: ${estimate} &nbsp;&nbsp; ${verdictBadge(item.critic_verdict)}</div>
+      <div style="margin:6px 0;font-size:15px">Estimate: ${estimate} &nbsp;&nbsp; ${verdictBadge(item.critic_verdict)} &nbsp; ${confidenceLabel(item)}</div>
       ${compsHtml(item)}
       ${warningsHtml(item)}
       <div style="margin-top:10px"><a href="${escapeHtml(`${origin}/admin`)}" style="color:#2563eb;font-weight:600">View in Bidsquire →</a></div>
@@ -258,8 +280,11 @@ export async function sendAuctionSummary(params: {
       return { status: 'no_recipient' };
     }
 
+    // Rejected and unvalued lots are always left out. Low-confidence lots are
+    // held back too, unless this admin is set to receive every valued lot.
+    const minConfidence = includesEveryValuedLot(adminId) ? 0 : MIN_CONFIDENCE_TO_INCLUDE;
     const includedItems = items.filter(
-      (it: any) => (it.review_status || '') !== 'rejected' && confidenceScore(it) >= MIN_CONFIDENCE_TO_INCLUDE
+      (it: any) => (it.review_status || '') !== 'rejected' && confidenceScore(it) >= minConfidence
     );
     const sent = includedItems.length;
     const excluded = items.length - sent;
