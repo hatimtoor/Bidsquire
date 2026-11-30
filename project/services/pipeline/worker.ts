@@ -7,9 +7,11 @@ import { PermanentJobError, runAuctionJob, type AuctionJobPayload } from './auct
 import { LIMITS, pipelineMode } from './config';
 import { errorMessage, pipelineLog } from './http';
 import { markLotFailed } from './itemWrites';
+import { ClaudeOutageError } from './claude';
 import {
   claimJobs,
   completeJob,
+  deferJob,
   failJob,
   releaseStaleJobs,
   requeueInterruptedJobs,
@@ -26,6 +28,8 @@ interface WorkerState {
   active: number;
   ticking: boolean;
   tickCount: number;
+  /** Epoch ms until which no new jobs are claimed (set by a Claude outage). */
+  pausedUntil: number;
 }
 
 // Kept on globalThis so hot reloads and multiple route bundles share one worker.
@@ -59,6 +63,15 @@ async function processJob(state: WorkerState, job: PipelineJob): Promise<void> {
     await completeJob(job.id);
   } catch (error) {
     const reason = errorMessage(error);
+    if (error instanceof ClaudeOutageError) {
+      // Not this lot's fault: keep it, and stop taking new work for a while.
+      state.pausedUntil = Date.now() + LIMITS.outagePauseMs;
+      pipelineLog.error(`PIPELINE PAUSED for ${LIMITS.outagePauseMs / 60000} min — ${reason}`);
+      await deferJob(job.id, reason, LIMITS.outagePauseMs).catch((deferError) =>
+        pipelineLog.error(`could not defer job ${job.id}`, errorMessage(deferError))
+      );
+      return;
+    }
     const retry = !(error instanceof PermanentJobError) && job.attempts < job.max_attempts;
     pipelineLog.error(`${job.kind} job ${job.id} failed (attempt ${job.attempts}/${job.max_attempts})`, reason);
     try {
@@ -83,6 +96,7 @@ async function tick(state: WorkerState): Promise<void> {
         await giveUpOnLot(dead, dead.last_error || 'Worker stopped while this job was running');
       }
     }
+    if (Date.now() < state.pausedUntil) return;
     const free = LIMITS.concurrency - state.active;
     if (free <= 0) return;
     for (const job of await claimJobs(free)) {
@@ -99,7 +113,7 @@ async function tick(state: WorkerState): Promise<void> {
 export function ensurePipelineWorker(): void {
   if (pipelineMode() !== 'local' || globalRef.__bidsquirePipelineWorker) return;
 
-  const state: WorkerState = { active: 0, ticking: false, tickCount: 0 };
+  const state: WorkerState = { active: 0, ticking: false, tickCount: 0, pausedUntil: 0 };
   globalRef.__bidsquirePipelineWorker = state;
 
   requeueInterruptedJobs()

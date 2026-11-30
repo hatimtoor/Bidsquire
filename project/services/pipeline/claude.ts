@@ -47,6 +47,30 @@ export function isClaudeBadRequest(error: unknown): boolean {
   return error instanceof Anthropic.BadRequestError;
 }
 
+/**
+ * Claude is unavailable to us for a reason no lot can fix: the API key is
+ * rejected or the account is out of credit. The worker pauses on this instead
+ * of failing (and refunding) every lot in the queue.
+ */
+export class ClaudeOutageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ClaudeOutageError';
+  }
+}
+
+function asOutage(error: unknown): ClaudeOutageError | null {
+  if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) {
+    return new ClaudeOutageError(`Anthropic rejected the API key: ${error.message}`);
+  }
+  // An exhausted balance arrives as a plain 400 with no dedicated error type,
+  // so the message is the only way to tell it from a bad request.
+  if (error instanceof Anthropic.BadRequestError && /credit balance/i.test(error.message)) {
+    return new ClaudeOutageError(`Anthropic account is out of credit: ${error.message}`);
+  }
+  return null;
+}
+
 export async function askClaude(request: ClaudeRequest): Promise<string> {
   const content: Anthropic.ContentBlockParam[] = [];
   for (const set of request.imageSets || []) {
@@ -55,11 +79,16 @@ export async function askClaude(request: ClaudeRequest): Promise<string> {
   }
   content.push({ type: 'text', text: request.prompt });
 
-  const response = await getClient().messages.create({
-    model: request.model,
-    max_tokens: LIMITS.claudeMaxTokens,
-    messages: [{ role: 'user', content }],
-  });
+  let response: Anthropic.Message;
+  try {
+    response = await getClient().messages.create({
+      model: request.model,
+      max_tokens: LIMITS.claudeMaxTokens,
+      messages: [{ role: 'user', content }],
+    });
+  } catch (error) {
+    throw asOutage(error) || error;
+  }
 
   if (response.stop_reason === 'max_tokens') {
     pipelineLog.warn(`Claude reply from ${request.model} was cut off at max_tokens`);
