@@ -5,9 +5,8 @@
 import { runAuctionSummaryCycle } from '@/services/auctionSummary';
 import { PermanentJobError, runAuctionJob, type AuctionJobPayload } from './auctionJob';
 import { LIMITS, pipelineMode } from './config';
-import { errorMessage, pipelineLog } from './http';
+import { errorMessage, pipelineLog, PipelineOutageError } from './http';
 import { markLotFailed } from './itemWrites';
-import { ClaudeOutageError } from './claude';
 import {
   claimJobs,
   completeJob,
@@ -63,7 +62,7 @@ async function processJob(state: WorkerState, job: PipelineJob): Promise<void> {
     await completeJob(job.id);
   } catch (error) {
     const reason = errorMessage(error);
-    if (error instanceof ClaudeOutageError) {
+    if (error instanceof PipelineOutageError) {
       // Not this lot's fault: keep it, and stop taking new work for a while.
       state.pausedUntil = Date.now() + LIMITS.outagePauseMs;
       pipelineLog.error(`PIPELINE PAUSED for ${LIMITS.outagePauseMs / 60000} min — ${reason}`);
