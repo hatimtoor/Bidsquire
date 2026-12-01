@@ -1,7 +1,7 @@
 // External data sources the lot pipeline reads: the HiBid scraper, Serper
 // (Google search) and the eBay Browse API.
 import { HIBID_SCRAPER_BASE, TIMEOUTS } from './config';
-import { errorMessage, fetchJson, pipelineLog } from './http';
+import { errorMessage, fetchJson, HttpError, pipelineLog, PipelineOutageError } from './http';
 import type { EbaySearchResponse, ScrapedLot } from './types';
 
 const EBAY_API = 'https://api.ebay.com';
@@ -87,13 +87,37 @@ async function getEbayAppToken(): Promise<string> {
   return response.access_token;
 }
 
-async function searchEbay(params: Record<string, string>): Promise<EbaySearchResponse> {
+function isEbayAuthRejection(error: unknown): boolean {
+  return error instanceof HttpError && (error.status === 401 || error.status === 403);
+}
+
+async function searchEbayOnce(params: Record<string, string>): Promise<EbaySearchResponse> {
   const token = await getEbayAppToken();
   return fetchJson<EbaySearchResponse>(
     `${EBAY_API}/buy/browse/v1/item_summary/search?${new URLSearchParams(params).toString()}`,
     { method: 'GET', headers: { Authorization: `Bearer ${token}`, 'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US' } },
     { timeoutMs: TIMEOUTS.apiMs }
   );
+}
+
+/**
+ * Search eBay. A rejected token is thrown away and replaced once; if eBay
+ * still refuses us, that is an outage for every lot, not a fault of this one.
+ */
+async function searchEbay(params: Record<string, string>): Promise<EbaySearchResponse> {
+  try {
+    return await searchEbayOnce(params);
+  } catch (error) {
+    if (!isEbayAuthRejection(error)) throw error;
+    cachedEbayToken = null;
+  }
+  try {
+    return await searchEbayOnce(params);
+  } catch (error) {
+    if (!isEbayAuthRejection(error)) throw error;
+    cachedEbayToken = null;
+    throw new PipelineOutageError(`eBay rejected our credentials: ${errorMessage(error)}`);
+  }
 }
 
 /**

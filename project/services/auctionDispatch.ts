@@ -22,7 +22,9 @@ export interface ScrapedAuction {
 export async function scrapeAuction(auctionUrl: string): Promise<ScrapedAuction | null> {
   let scrape: any = null;
   try {
-    const res = await fetch(`${HIBID_SCRAPER_BASE}/api/scrape-auction?url=${encodeURIComponent(auctionUrl)}`);
+    const res = await fetch(`${HIBID_SCRAPER_BASE}/api/scrape-auction?url=${encodeURIComponent(auctionUrl)}`, {
+      cache: 'no-store',
+    });
     if (res.ok) {
       scrape = await res.json();
     } else {

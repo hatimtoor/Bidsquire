@@ -16,6 +16,18 @@ export class HttpError extends Error {
   }
 }
 
+/**
+ * A service the pipeline depends on is refusing us for a reason no lot can
+ * fix (rejected key, exhausted balance). The worker pauses on this instead of
+ * failing and refunding every lot in the queue.
+ */
+export class PipelineOutageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PipelineOutageError';
+  }
+}
+
 export interface PipelineLogger {
   info(message: string, detail?: unknown): void;
   warn(message: string, detail?: unknown): void;
@@ -39,7 +51,9 @@ export async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    // 'no-store' matters: Next.js caches fetch responses by default, which
+    // replayed an expired eBay token for hours and failed every lot.
+    return await fetch(url, { ...init, cache: 'no-store', signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }

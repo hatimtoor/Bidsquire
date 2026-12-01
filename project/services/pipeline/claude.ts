@@ -2,7 +2,7 @@
 // photos) and get the reply text back.
 import Anthropic from '@anthropic-ai/sdk';
 import { LIMITS, type ClaudeEffort } from './config';
-import { pipelineLog } from './http';
+import { pipelineLog, PipelineOutageError } from './http';
 import type { VisionImage } from './images';
 
 const CLAUDE_MAX_RETRIES = 4;
@@ -54,7 +54,7 @@ export function isClaudeBadRequest(error: unknown): boolean {
  * rejected or the account is out of credit. The worker pauses on this instead
  * of failing (and refunding) every lot in the queue.
  */
-export class ClaudeOutageError extends Error {
+export class ClaudeOutageError extends PipelineOutageError {
   constructor(message: string) {
     super(message);
     this.name = 'ClaudeOutageError';
