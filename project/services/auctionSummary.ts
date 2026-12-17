@@ -100,7 +100,7 @@ function compsHtml(item: any): string {
       return `<div style="margin-left:14px">• ${escapeHtml(c?.title || 'Comparable')}${priceStr}${link}</div>`;
     })
     .join('');
-  return `<div style="margin:6px 0"><div style="color:#374151">Comps:</div>${rows}</div>`;
+  return `<div style="margin:6px 0"><div style="color:#374151">Similar eBay listings (asking prices):</div>${rows}</div>`;
 }
 
 function warningsHtml(item: any): string {

@@ -79,8 +79,6 @@ export interface EbayItemSummary {
   itemWebUrl?: string;
   condition?: string;
   price?: { value?: string };
-  image?: { imageUrl?: string };
-  additionalImages?: Array<{ imageUrl?: string }>;
 }
 
 export interface EbaySearchResponse {
@@ -91,6 +89,7 @@ export interface ReferenceUrl {
   url: string;
   platform: string;
   title: string;
+  /** Asking price; the name matches item_db's sold_price column. */
   soldPrice: number;
   condition: string;
 }
@@ -103,18 +102,10 @@ export interface PriceRange {
   trimmedMedian: number;
   removedPrices: number[];
   removalReason: string;
-  activePrices: number[];
   priceRangeLabel: string;
-  activeRangeLabel: string;
   referenceUrls: ReferenceUrl[];
-}
-
-export interface ImageMatchOutcome {
-  imageMatchAvailable: boolean;
-  /** Average image score of the comparables that passed the gate. */
-  imageScore: number;
-  survivingCount: number;
-  confidenceNotes: string | null;
+  /** The kept listings as "- $price — title (condition)" lines for the prompts. */
+  listingsText: string;
 }
 
 export interface FinalConfidence {
@@ -151,8 +142,6 @@ export interface AppraisalContext
     MatchResult,
     PriceRange {
   confidenceLabel: string;
-  survivingListingsCount: number;
-  imageMatchAvailable: boolean;
   imageAnalysis: string;
 }
 

@@ -1,11 +1,9 @@
-// Image handling for the lot pipeline: download lot photos and re-host them on
-// Cloudflare R2 for the item database, and download eBay comparable photos so
-// they can be handed straight to Claude.
+// Image handling for the lot pipeline: download lot photos, re-host them on
+// Cloudflare R2 for the item database, and hand them to Claude.
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { itemDbService } from '@/services/itemDb';
 import { LIMITS, TIMEOUTS } from './config';
 import { errorMessage, fetchWithTimeout, mapWithConcurrency, pipelineLog } from './http';
-import type { EbayItemSummary } from './types';
 
 export type ImageMediaType = 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp';
 
@@ -19,14 +17,6 @@ export interface UrlImage {
   url: string;
 }
 export type VisionImage = InlineImage | UrlImage;
-
-export interface ComparableListing {
-  listingIndex: number;
-  title: string;
-  url: string;
-  price: number;
-  images: InlineImage[];
-}
 
 const DOWNLOAD_CONCURRENCY = 4;
 const EXTENSIONS: Record<ImageMediaType, string> = {
@@ -138,37 +128,4 @@ export async function loadLotImagesForVision(
       const local = downloaded.get(url);
       return local && local.bytes.length <= LIMITS.maxInlineImageBytes ? local : { kind: 'url' as const, url };
     });
-}
-
-function comparableImageUrls(item: EbayItemSummary): string[] {
-  const urls = item.image?.imageUrl ? [item.image.imageUrl] : [];
-  const extra = (item.additionalImages || []).slice(0, 2).map((img) => img.imageUrl || '');
-  return [...urls, ...extra].filter(Boolean).slice(0, LIMITS.imagesPerComparable);
-}
-
-/**
- * Download photos for the top comparables. A photo that cannot be fetched is
- * dropped, and a listing left with no photos is left out of image matching.
- */
-export async function fetchComparableImages(soldItems: EbayItemSummary[]): Promise<ComparableListing[]> {
-  const candidates = soldItems.slice(0, LIMITS.comparableListings);
-  const listings = await mapWithConcurrency(candidates, DOWNLOAD_CONCURRENCY, async (item, listingIndex) => {
-    const images: InlineImage[] = [];
-    for (const url of comparableImageUrls(item)) {
-      try {
-        const image = await downloadImage(url, TIMEOUTS.comparableImageMs);
-        if (image.bytes.length <= LIMITS.maxInlineImageBytes) images.push(image);
-      } catch (error) {
-        pipelineLog.warn(`comparable image skipped (${url})`, errorMessage(error));
-      }
-    }
-    return {
-      listingIndex,
-      title: item.title || '',
-      url: item.itemWebUrl || '',
-      price: parseFloat(item.price?.value || '0'),
-      images,
-    };
-  });
-  return listings.filter((listing) => listing.images.length > 0);
 }

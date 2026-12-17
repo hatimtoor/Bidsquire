@@ -3,16 +3,22 @@
  * These lock in the behaviour ported from the n8n "HiBid Scraper v2" workflow.
  */
 import {
+  ASKING_PRICE_WARNING,
   buildHumanReviewResult,
   buildPassedResult,
   computePriceRange,
+  deriveConfidence,
   deriveMatchResult,
   formatEstimate,
   HUMAN_REVIEW_WARNING,
-  mergeConfidence,
   parseJsonReply,
-  summarizeImageMatches,
 } from '@/services/pipeline/lotMath';
+import {
+  appraiserPrompt,
+  appraiserRetryPrompt,
+  criticPrompt,
+  finalCriticPrompt,
+} from '@/services/pipeline/prompts';
 import {
   applyExclusionFilter,
   buildSearchQuery,
@@ -57,10 +63,8 @@ const baseContext = (overrides: Partial<AppraisalContext> = {}): AppraisalContex
   isExactMatchable: true,
   fakeRiskLevel: 'none',
   fakeRiskNotes: null,
-  ...computePriceRange(listings([10, 12, 14, 16]), listings([9, 11])),
-  confidenceLabel: 'merged',
-  survivingListingsCount: 1,
-  imageMatchAvailable: true,
+  ...computePriceRange(listings([10, 12, 14, 16])),
+  confidenceLabel: 'listing match',
   imageAnalysis: 'Good condition',
   ...overrides,
 });
@@ -197,78 +201,64 @@ describe('deriveMatchResult', () => {
   });
 });
 
-describe('summarizeImageMatches', () => {
-  test('averages the scores that pass the 0.6 gate', () => {
-    const outcome = summarizeImageMatches([0.9, 0.7, 0.2], true);
-
-    expect(outcome.imageMatchAvailable).toBe(true);
-    expect(outcome.survivingCount).toBe(2);
-    expect(outcome.imageScore).toBeCloseTo(0.8);
+describe('deriveConfidence', () => {
+  test('uses the listing match score and caps it at 0.75', () => {
+    expect(deriveConfidence({ textMatchScore: 0.6 }, 5).confidenceScore).toBe(0.6);
+    expect(deriveConfidence({ textMatchScore: 1 }, 5).confidenceScore).toBe(0.75);
   });
 
-  test('explains why no image match is available', () => {
-    expect(summarizeImageMatches([0.1, 0.3], true).confidenceNotes).toContain('All 2 eBay comparables failed');
-    expect(summarizeImageMatches([], false).confidenceNotes).toContain('No eBay comparables with images');
-  });
-});
-
-describe('mergeConfidence', () => {
-  const imageMatch = (imageScore: number) => ({
-    imageMatchAvailable: true,
-    imageScore,
-    survivingCount: 1,
-    confidenceNotes: null,
+  test('is zero when eBay returned no listings, whatever the reply says', () => {
+    expect(deriveConfidence({ textMatchScore: 0.8 }, 0).confidenceScore).toBe(0);
   });
 
-  test('returns 0.99 when image and text both score 0.85 or more', () => {
-    expect(mergeConfidence(imageMatch(0.9), { textMatchScore: 0.9 }).confidenceScore).toBe(0.99);
-  });
-
-  test('weights image 60% and text 40% otherwise', () => {
-    const merged = mergeConfidence(imageMatch(0.7), { textMatchScore: 0.5 });
-
-    expect(merged.confidenceScore).toBeCloseTo(0.62);
-    expect(merged.confidenceLabel).toBe('merged — image 70%, text 50%');
-  });
-
-  test('caps text-only confidence at 0.4', () => {
-    const noImages = summarizeImageMatches([], false);
-
-    expect(mergeConfidence(noImages, { textMatchScore: 1 }).confidenceScore).toBe(0.4);
-    expect(mergeConfidence(noImages, { textMatchScore: 0.5 }).confidenceScore).toBe(0.25);
-    expect(mergeConfidence(noImages, null).confidenceScore).toBeCloseTo(0.15);
+  test('is low when the reply could not be parsed', () => {
+    expect(deriveConfidence(null, 5)).toMatchObject({ confidenceScore: 0.3, textMatchNotes: 'parse error' });
   });
 });
 
 describe('computePriceRange', () => {
-  test('drops prices below a quarter of the median or above four times it', () => {
-    const range = computePriceRange(listings([100, 2, 110, 120, 90, 2000]), listings([80, 95]));
+  test('drops only prices under a tenth of the median or above four times it', () => {
+    const range = computePriceRange(listings([100, 2, 110, 120, 90, 2000]));
 
     expect(range.removedPrices).toEqual([2, 2000]);
     expect(range.trimmedPrices).toEqual([90, 100, 110, 120]);
-    expect(range.trimmedMedian).toBe(110);
+    expect(range.trimmedMedian).toBe(105);
     expect(range.priceRangeLabel).toBe('$90 – $120');
-    expect(range.activeRangeLabel).toBe('$80 – $95');
-    expect(range.removalReason).toBe('Removed 2 prices outside the cluster of $27.50 to $440.00');
+    expect(range.removalReason).toBe('Removed 2 prices outside the cluster of $10.50 to $420.00');
+  });
+
+  test('keeps cheap but genuine listings (marble-top table, lot 8 of auction 801275)', () => {
+    const asking = [1450, 295, 595, 795, 675, 1600, 1000, 1800, 300, 2975, 1200, 1475, 1499, 200, 275, 255, 1877.77, 1500, 1250, 450];
+
+    const range = computePriceRange(listings(asking));
+
+    expect(range.removedPrices).toEqual([]);
+    expect(range.priceRangeLabel).toBe('$200 – $2975');
+  });
+
+  test('lists each kept listing with its price, title and condition', () => {
+    expect(computePriceRange(listings([10, 12])).listingsText).toBe(
+      '- $10.00 — Listing 0 (Used)\n- $12.00 — Listing 1 (Used)'
+    );
   });
 
   test('handles no eBay results at all', () => {
-    const range = computePriceRange({}, {});
+    const range = computePriceRange({});
 
     expect(range).toMatchObject({
       rawPrices: [],
       trimmedMin: 0,
       trimmedMax: 0,
       trimmedMedian: 0,
-      priceRangeLabel: 'No sold data',
-      activeRangeLabel: 'No active listings',
+      priceRangeLabel: 'No eBay listings found',
+      listingsText: 'None found',
       removalReason: 'No outliers removed',
       referenceUrls: [],
     });
   });
 
   test('keeps at most six reference listings', () => {
-    const range = computePriceRange(listings([10, 11, 12, 13, 14, 15, 16, 17]), {});
+    const range = computePriceRange(listings([10, 11, 12, 13, 14, 15, 16, 17]));
 
     expect(range.referenceUrls).toHaveLength(6);
     expect(range.referenceUrls[0]).toMatchObject({ platform: 'ebay', soldPrice: 10 });
@@ -287,18 +277,34 @@ describe('final results', () => {
     expect(result.needsHumanReview).toBe(false);
     expect(result.criticVerdict).toBe('A');
     expect(result.topComps).toHaveLength(3);
-    expect(result.warnings).toEqual([]);
+    expect(result.warnings).toEqual([ASKING_PRICE_WARNING]);
     expect(formatEstimate(result)).toBe('$10 – $18');
     expect(result.aiResponse).toBe('A rope. | Estimate: $10 – $18 | Match: category (0.7)');
   });
 
-  test('warns about forgery risk, low confidence and missing photo verification', () => {
+  test('no prompt presents an asking price as a sale', () => {
+    const ctx = baseContext();
+    const critic = { verdict: 'D', passed: false, failureReason: 'Too high' };
+
+    const prompts = [
+      appraiserPrompt(ctx),
+      appraiserRetryPrompt(ctx, {}, critic),
+      criticPrompt(ctx, {}),
+      finalCriticPrompt(ctx, {}, critic),
+    ];
+
+    for (const prompt of prompts) {
+      expect(prompt).toMatch(/asking prices/i);
+      expect(prompt).not.toMatch(/ground truth|sold (price|listings|comps)/i);
+    }
+  });
+
+  test('warns about forgery risk, low confidence and asking prices', () => {
     const ctx = baseContext({
       forgeryRiskLevel: 'high',
       forgeryNotes: 'Often replicated',
       fakeRiskLevel: 'high',
       confidenceScore: 0.2,
-      imageMatchAvailable: false,
     });
 
     const result = buildPassedResult(ctx, { estimateMin: 5, estimateMax: 50 }, { verdict: 'C', passed: true }, 2);
