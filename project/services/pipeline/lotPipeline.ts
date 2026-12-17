@@ -1,18 +1,11 @@
-// The lot pipeline: everything the n8n "HiBid Scraper v2" workflow did for one
-// HiBid lot, as plain function calls. Steps run in the same order with the same
-// prompts and scoring; the item database and the main database are written
-// directly instead of over the app's own HTTP API.
+// The lot pipeline: value one HiBid lot, as plain function calls. Scrape it,
+// look for an exact match, describe its photos, compare it with current eBay
+// listings, then appraise it and have a critic check the estimate.
 import { itemDbService } from '@/services/itemDb';
 import { askClaude, isClaudeBadRequest } from './claude';
 import { EFFORT, MODELS } from './config';
-import { errorMessage, mapWithConcurrency, pipelineLog } from './http';
-import {
-  fetchComparableImages,
-  loadLotImagesForVision,
-  rehostLotImages,
-  type ComparableListing,
-  type VisionImage,
-} from './images';
+import { errorMessage, pipelineLog } from './http';
+import { loadLotImagesForVision, rehostLotImages, type VisionImage } from './images';
 import { getExclusionSettings, markItemExcluded, writeLotResult } from './itemWrites';
 import {
   APPRAISAL_PARSE_ERROR,
@@ -20,10 +13,9 @@ import {
   buildPassedResult,
   computePriceRange,
   criticParseError,
+  deriveConfidence,
   deriveMatchResult,
-  mergeConfidence,
   parseJsonReply,
-  summarizeImageMatches,
 } from './lotMath';
 import {
   applyExclusionFilter,
@@ -35,12 +27,11 @@ import {
 import {
   appraiserPrompt,
   appraiserRetryPrompt,
-  BLIND_IMAGE_MATCH_PROMPT,
   criticPrompt,
   exactMatchPrompt,
   finalCriticPrompt,
   imageAnalysisPrompt,
-  textMatchPrompt,
+  listingMatchPrompt,
 } from './prompts';
 import { scrapeLot, searchEbayComparables, searchGoogle } from './sources';
 import type {
@@ -48,7 +39,6 @@ import type {
   AppraisalContext,
   CriticResult,
   ForgeryInfo,
-  ImageMatchOutcome,
   LotJobInput,
   LotOutcome,
   LotResult,
@@ -57,7 +47,6 @@ import type {
   RiskLevel,
 } from './types';
 
-const IMAGE_MATCH_CONCURRENCY = 2;
 const NO_IMAGE_ANALYSIS = 'No image analysis available';
 const RISK_LEVELS: RiskLevel[] = ['none', 'low', 'medium', 'high'];
 
@@ -105,41 +94,12 @@ async function recordMatch(
   return { itemDbItemId: item.id, matchId: matchRow.id };
 }
 
-/** Ask Claude whether one comparable's photos show the same object as the lot. */
-async function scoreComparable(lotImages: VisionImage[], listing: ComparableListing): Promise<number> {
-  try {
-    const reply = await askClaude({
-      model: MODELS.imageMatch,
-      effort: EFFORT.imageMatch,
-      prompt: BLIND_IMAGE_MATCH_PROMPT,
-      imageSets: [
-        { label: 'First set of images:', images: lotImages },
-        { label: 'Second set of images:', images: listing.images },
-      ],
-    });
-    const parsed = parseJsonReply<{ imageMatchScore?: number }>(reply);
-    return Number(parsed?.imageMatchScore) || 0;
-  } catch (error) {
-    // An unreadable photo should cost this one comparable, not the whole lot.
-    if (!isClaudeBadRequest(error)) throw error;
-    pipelineLog.warn(`image match skipped for comparable ${listing.listingIndex}`, errorMessage(error));
-    return 0;
-  }
-}
-
-async function matchImages(lotImages: VisionImage[], listings: ComparableListing[]): Promise<ImageMatchOutcome> {
-  if (lotImages.length === 0 || listings.length === 0) return summarizeImageMatches([], false);
-  const scores = await mapWithConcurrency(listings, IMAGE_MATCH_CONCURRENCY, (listing) =>
-    scoreComparable(lotImages, listing)
-  );
-  return summarizeImageMatches(scores, true);
-}
-
 async function analyzeLotImages(title: string, lotImages: VisionImage[]): Promise<string> {
   if (lotImages.length === 0) return NO_IMAGE_ANALYSIS;
   try {
     const reply = await askClaude({
       model: MODELS.imageAnalysis,
+      effort: EFFORT.imageAnalysis,
       prompt: imageAnalysisPrompt(title),
       imageSets: [{ images: lotImages }],
     });
@@ -247,18 +207,21 @@ export async function runLotPipeline(input: LotJobInput): Promise<LotOutcome> {
   const downloaded = await rehostLotImages(itemDbItemId, lot.images);
   const lotImages = await loadLotImagesForVision(itemDbItemId, downloaded);
 
-  const { sold, active, queryUsed: ebayQuery } = await searchEbayComparables(
-    ebayQueryCandidates(query.searchQuery)
+  const imageAnalysis = await analyzeLotImages(lot.title, lotImages);
+
+  const { listings, queryUsed: ebayQuery } = await searchEbayComparables(ebayQueryCandidates(query.searchQuery));
+  const prices = computePriceRange(listings);
+  const confidence = deriveConfidence(
+    await askForJson(listingMatchPrompt(lot, imageAnalysis, prices.listingsText)),
+    prices.trimmedPrices.length
   );
-  const comparables = await fetchComparableImages(sold.itemSummaries || []);
 
-  const imageMatch = await matchImages(lotImages, comparables);
-  const confidence = mergeConfidence(imageMatch, await askForJson(textMatchPrompt(lot, googleResultsText)));
-
-  const prices = computePriceRange(sold, active);
+  // These are asking prices; item_db's "trimmed sold" columns are the only
+  // place it keeps a cleaned range, so the raw list records what they are.
   await itemDbService.savePriceHistory({
     itemDbItemId,
-    rawSoldPrices: prices.rawPrices,
+    rawSoldPrices: [],
+    rawListedPrices: prices.rawPrices,
     trimmedSoldPrices: prices.trimmedPrices,
     trimmedMin: prices.trimmedMin,
     trimmedMax: prices.trimmedMax,
@@ -278,9 +241,7 @@ export async function runLotPipeline(input: LotJobInput): Promise<LotOutcome> {
     ...prices,
     confidenceScore: confidence.confidenceScore,
     confidenceLabel: confidence.confidenceLabel,
-    survivingListingsCount: imageMatch.survivingCount,
-    imageMatchAvailable: imageMatch.imageMatchAvailable,
-    imageAnalysis: await analyzeLotImages(lot.title, lotImages),
+    imageAnalysis,
   };
 
   const result = await appraiseWithCritic(ctx, matchId);

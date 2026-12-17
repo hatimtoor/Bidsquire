@@ -1,14 +1,14 @@
 // Pure scoring steps of the lot pipeline: turn Claude's replies and eBay's
 // price lists into a match type, a confidence figure, a price range and the
-// final result. Ported 1:1 from the n8n code nodes.
+// final result.
 import { THRESHOLDS } from './config';
 import type {
   Appraisal,
   AppraisalContext,
   CriticResult,
+  EbayItemSummary,
   EbaySearchResponse,
   FinalConfidence,
-  ImageMatchOutcome,
   LotResult,
   MatchResult,
   PriceRange,
@@ -22,6 +22,8 @@ const TOP_COMP_LIMIT = 3;
 const PARSE_ERROR_CONFIDENCE = 0.3;
 export const HUMAN_REVIEW_WARNING =
   'Both AI critic rounds failed — this estimate could not be validated and needs manual research';
+
+export const ASKING_PRICE_WARNING = 'Comps are current eBay asking prices for similar items, not confirmed sales';
 
 /** Parse a JSON object out of a Claude reply that may be wrapped in ``` fences. */
 export function parseJsonReply<T>(raw: string): T | null {
@@ -74,65 +76,43 @@ export function deriveMatchResult(reply: ExactMatchReply | null, query: SearchQu
   };
 }
 
-/** Combine the per-comparable image scores into one outcome for the lot. */
-export function summarizeImageMatches(scores: number[], hadComparableImages: boolean): ImageMatchOutcome {
-  const survivors = scores.filter((s) => s >= THRESHOLDS.imageMatchPass);
-  if (survivors.length > 0) {
-    return {
-      imageMatchAvailable: true,
-      imageScore: survivors.reduce((sum, s) => sum + s, 0) / survivors.length,
-      survivingCount: survivors.length,
-      confidenceNotes: null,
-    };
-  }
-  return {
-    imageMatchAvailable: false,
-    imageScore: 0,
-    survivingCount: 0,
-    confidenceNotes: hadComparableImages
-      ? `All ${scores.length} eBay comparables failed image verification — different items found. Estimate relies on text/category matching only, treat with low confidence.`
-      : 'No eBay comparables with images were found — estimate relies on text/category matching only, treat with low confidence.',
-  };
-}
-
 interface TextMatchReply {
   textMatchScore?: number;
   textMatchNotes?: string;
 }
 
-export function mergeConfidence(image: ImageMatchOutcome, reply: TextMatchReply | null): FinalConfidence {
-  const textScore = Number(reply?.textMatchScore ?? PARSE_ERROR_CONFIDENCE) || 0;
-  const textNotes = reply ? reply.textMatchNotes || '' : 'parse error';
-
-  if (!image.imageMatchAvailable) {
+/**
+ * Confidence is how closely the eBay listings match the lot, capped because the
+ * prices are asking prices and nothing confirms an identical item. With no
+ * listings there is no market data, so the score is zero whatever the reply.
+ */
+export function deriveConfidence(reply: TextMatchReply | null, listingCount: number): FinalConfidence {
+  if (listingCount === 0) {
     return {
-      confidenceScore: Math.min(textScore * THRESHOLDS.textOnlyFactor, THRESHOLDS.textOnlyCap),
-      confidenceLabel: 'text only — no image comparables survived rejection gate',
-      textMatchScore: textScore,
-      textMatchNotes: textNotes,
+      confidenceScore: 0,
+      confidenceLabel: 'no eBay listings found — no market data',
+      textMatchScore: 0,
+      textMatchNotes: 'no eBay listings to compare',
     };
   }
-  if (image.imageScore >= THRESHOLDS.bingoScore && textScore >= THRESHOLDS.bingoScore) {
-    return {
-      confidenceScore: THRESHOLDS.bingoConfidence,
-      confidenceLabel: 'bingo — image and text both confirm exact match',
-      textMatchScore: textScore,
-      textMatchNotes: textNotes,
-    };
-  }
+  const textScore = Math.max(0, Number(reply?.textMatchScore ?? PARSE_ERROR_CONFIDENCE) || 0);
   return {
-    confidenceScore: image.imageScore * THRESHOLDS.imageWeight + textScore * THRESHOLDS.textWeight,
-    confidenceLabel: `merged — image ${(image.imageScore * 100).toFixed(0)}%, text ${(textScore * 100).toFixed(0)}%`,
+    confidenceScore: Math.min(textScore, THRESHOLDS.confidenceCap),
+    confidenceLabel: 'how closely the eBay listings match this item; asking prices only',
     textMatchScore: textScore,
-    textMatchNotes: textNotes,
+    textMatchNotes: reply ? reply.textMatchNotes || '' : 'parse error',
   };
 }
 
-function sortedPrices(response: EbaySearchResponse): number[] {
-  return (response.itemSummaries || [])
-    .map((i) => parseFloat(i.price?.value || '0'))
-    .filter((p) => p > 0)
-    .sort((a, b) => a - b);
+function listingPrice(item: EbayItemSummary): number {
+  return parseFloat(item.price?.value || '0') || 0;
+}
+
+/** Median of an ascending list; 0 when it is empty. */
+function medianOf(sorted: number[]): number {
+  if (sorted.length === 0) return 0;
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
 function rangeLabel(prices: number[], emptyLabel: string): string {
@@ -140,14 +120,15 @@ function rangeLabel(prices: number[], emptyLabel: string): string {
   return `$${Math.min(...prices).toFixed(0)} – $${Math.max(...prices).toFixed(0)}`;
 }
 
-/** Drop low outliers from the "sold" prices and describe the remaining range. */
-export function computePriceRange(sold: EbaySearchResponse, active: EbaySearchResponse): PriceRange {
-  const rawPrices = sortedPrices(sold);
-  const activePrices = sortedPrices(active);
+/** Describe the asking prices of current eBay listings, without extreme outliers. */
+export function computePriceRange(listings: EbaySearchResponse): PriceRange {
+  const priced = (listings.itemSummaries || []).filter((item) => listingPrice(item) > 0);
+  const rawPrices = priced.map(listingPrice).sort((a, b) => a - b);
 
-  // Keep the cluster around the median: drop prices far below it (parts,
-  // accessories) and far above it (a rare variant or an optimistic seller).
-  const median = rawPrices.length > 0 ? rawPrices[Math.floor(rawPrices.length / 2)] : 0;
+  // Drop only prices far from the median: spare parts at the bottom, a rare
+  // variant at the top. Cheap but genuine listings must stay, because asking
+  // prices already run above what items sell for.
+  const median = medianOf(rawPrices);
   const clusterThreshold = median * THRESHOLDS.outlierMedianFraction;
   const clusterCeiling = median * THRESHOLDS.outlierMedianMultiple;
   const inCluster = (p: number) => p >= clusterThreshold && p <= clusterCeiling;
@@ -157,35 +138,32 @@ export function computePriceRange(sold: EbaySearchResponse, active: EbaySearchRe
   const trimmedMin = trimmedPrices.length > 0 ? Math.min(...trimmedPrices) : 0;
   const trimmedMax = trimmedPrices.length > 0 ? Math.max(...trimmedPrices) : 0;
 
-  const referenceUrls = (sold.itemSummaries || [])
-    .filter((i) => {
-      const p = parseFloat(i.price?.value || '0');
-      return p >= trimmedMin && p <= trimmedMax;
-    })
-    .slice(0, REFERENCE_URL_LIMIT)
-    .map((i) => ({
-      url: i.itemWebUrl || '',
-      platform: 'ebay',
-      title: i.title || '',
-      soldPrice: parseFloat(i.price?.value || '0'),
-      condition: i.condition || '',
-    }));
+  const keptListings = priced.filter((item) => inCluster(listingPrice(item)));
+  const listingsText = keptListings
+    .map((i) => `- $${listingPrice(i).toFixed(2)} — ${i.title || 'Untitled'}${i.condition ? ` (${i.condition})` : ''}`)
+    .join('\n');
+  const referenceUrls = keptListings.slice(0, REFERENCE_URL_LIMIT).map((i) => ({
+    url: i.itemWebUrl || '',
+    platform: 'ebay',
+    title: i.title || '',
+    soldPrice: listingPrice(i),
+    condition: i.condition || '',
+  }));
 
   return {
     rawPrices,
     trimmedPrices,
     trimmedMin,
     trimmedMax,
-    trimmedMedian: trimmedPrices.length > 0 ? trimmedPrices[Math.floor(trimmedPrices.length / 2)] : 0,
+    trimmedMedian: medianOf(trimmedPrices),
     removedPrices,
     removalReason:
       removedPrices.length > 0
         ? `Removed ${removedPrices.length} prices outside the cluster of $${clusterThreshold.toFixed(2)} to $${clusterCeiling.toFixed(2)}`
         : 'No outliers removed',
-    activePrices,
-    priceRangeLabel: rangeLabel(trimmedPrices, 'No sold data'),
-    activeRangeLabel: rangeLabel(activePrices, 'No active listings'),
+    priceRangeLabel: rangeLabel(trimmedPrices, 'No eBay listings found'),
     referenceUrls,
+    listingsText: listingsText || 'None found',
   };
 }
 
@@ -226,9 +204,7 @@ function buildWarnings(ctx: AppraisalContext): string[] {
       `Low match confidence (${(confidence * 100).toFixed(0)}%) — estimate is a category-level approximation, not based on verified identical items`
     );
   }
-  if (ctx.imageMatchAvailable === false) {
-    warnings.push('No eBay comparables passed photo verification — prices are from similar items, not confirmed matches');
-  }
+  warnings.push(ASKING_PRICE_WARNING);
   return warnings;
 }
 

@@ -1,5 +1,5 @@
-// Prompt text for every Claude step, copied verbatim from the n8n workflow so
-// the model sees the same instructions it always has.
+// Prompt text for every Claude step. eBay gives us current listings only, so
+// every price shown to the model is labelled as an asking price.
 import type { Appraisal, AppraisalContext, CriticResult, NormalizedLot } from './types';
 
 const ESTIMATE_RULES =
@@ -32,34 +32,30 @@ Return ONLY a valid JSON object, no markdown, no explanation:
 }`;
 }
 
-export function textMatchPrompt(lot: LotText, googleResultsText: string): string {
-  return `Compare this HiBid auction item against the eBay search results to evaluate text/description match quality.
+export function listingMatchPrompt(lot: LotText, imageAnalysis: string, listingsText: string): string {
+  return `Judge how useful these current eBay listings are for pricing this auction item.
 
-HIBID ITEM:
+AUCTION ITEM:
 Title: ${lot.title}
 Description: ${lot.description}
 Category: ${lot.category}
+What its photos show: ${imageAnalysis}
 
-EBAY SEARCH RESULTS FOUND:
-${googleResultsText}
+EBAY LISTINGS:
+${listingsText}
 
-Evaluate how well the titles, descriptions, and specifications align — independent of any image comparison.
+Score the closest few listings, not the whole list:
+0.9 to 1.0 = the same maker and model, or the same identifiable item
+0.6 to 0.8 = same type, style, size and period, so prices are comparable
+0.3 to 0.5 = same general category only
+0.0 to 0.2 = different items, or no listings
 
 Return ONLY a valid JSON object, no markdown:
 {
   "textMatchScore": 0.0 to 1.0,
-  "textMatchNotes": "brief explanation"
+  "textMatchNotes": "brief explanation naming the closest listings"
 }`;
 }
-
-export const BLIND_IMAGE_MATCH_PROMPT = `Compare the first set of images to the second set of images. Do they show the same physical object — same item, same specific unit, not just the same category of product?
-
-Return ONLY a valid JSON object, no markdown:
-{
-  "imageMatchScore": 0.0 to 1.0,
-  "sameObject": true or false,
-  "visualNotes": "brief factual observation, no item identification"
-}`;
 
 export function imageAnalysisPrompt(title: string): string {
   return `You are a professional auction appraiser. Analyze these item images and describe:
@@ -71,7 +67,16 @@ export function imageAnalysisPrompt(title: string): string {
 
 Item context: ${title}
 
-Be specific and factual. This analysis will be used for pricing.`;
+Be specific and factual. This analysis will be used for pricing. Use at most 150 words of plain text, no headings.`;
+}
+
+function askingPriceLines(ctx: AppraisalContext): string {
+  return `MARKET DATA — eBay ASKING prices for current listings. None of these are confirmed sales:
+Asking range: ${ctx.priceRangeLabel} — ${ctx.trimmedPrices.length} listings
+Median asking price: $${ctx.trimmedMedian}
+${ctx.listingsText}
+
+Estimate what this item would realistically SELL for. Sellers often ask more than buyers pay, so do not treat the asking range or its median as the value. Rely on the listings closest to this item in type, style, size and condition, and ignore the ones that are not comparable.`;
 }
 
 function forgeryLines(ctx: AppraisalContext): string {
@@ -83,10 +88,6 @@ function forgeryLines(ctx: AppraisalContext): string {
 }
 
 export function appraiserPrompt(ctx: AppraisalContext): string {
-  const verification =
-    ctx.survivingListingsCount > 0
-      ? `${ctx.survivingListingsCount} eBay listings passed image verification`
-      : 'No eBay listings passed image verification — relying on text/category match only';
   return `You are a professional auction appraiser. Based on the data below, provide a price estimate and listing description.
 
 ITEM: ${ctx.title}
@@ -94,16 +95,12 @@ CATEGORY: ${ctx.category}
 AUCTION DESCRIPTION: ${ctx.description}
 MATCH TYPE: ${ctx.matchType} (confidence: ${ctx.confidenceScore})
 CONFIDENCE BASIS: ${ctx.confidenceLabel}
-${verification}
 
 FAKE RISK: ${ctx.fakeRiskLevel}${ctx.fakeRiskNotes ? ' — ' + ctx.fakeRiskNotes : ''}
 
 ${forgeryLines(ctx)}
 
-MARKET DATA:
-Sold price range (ground truth): ${ctx.priceRangeLabel} — ${ctx.trimmedPrices.length} sold listings
-Currently listed on eBay: ${ctx.activeRangeLabel} — ${ctx.activePrices.length} active listings
-Median sold price: $${ctx.trimmedMedian}
+${askingPriceLines(ctx)}
 
 IMAGE ANALYSIS:
 ${ctx.imageAnalysis}
@@ -126,8 +123,8 @@ export function criticPrompt(ctx: AppraisalContext, appraisal: Appraisal): strin
   return `You are a senior auction expert acting as a critic. Evaluate this appraisal and assign a verdict.
 
 ITEM: ${ctx.title}
-MARKET RANGE: ${ctx.priceRangeLabel} (${ctx.trimmedPrices.length} sold listings)
-ACTIVE LISTINGS: ${ctx.activeRangeLabel}
+EBAY ASKING PRICES, not sales: ${ctx.priceRangeLabel} (${ctx.trimmedPrices.length} listings)
+${ctx.listingsText}
 MATCH CONFIDENCE: ${ctx.confidenceScore} (${ctx.matchType} match)
 CONFIDENCE BASIS: ${ctx.confidenceLabel}
 FORGERY RISK: ${ctx.forgeryRiskLevel}
@@ -139,13 +136,13 @@ Fake risk: ${appraisal.fakeRisk}
 Confidence: ${appraisal.confidenceLevel}
 
 VERDICT CRITERIA — assign exactly one:
-A = Sold comps found, same condition, same time period — gold standard. Estimate is well-grounded.
-B = Active listings only or asking prices used — unconfirmed if achievable. Estimate is reasonable but speculative.
+A = Reserved for confirmed sales. This data has none, so do not assign A.
+B = Asking prices for closely comparable items — unconfirmed if achievable. Estimate is reasonable but speculative.
 C = Comparables don't closely match this specific item — different year, condition, or variant used.
 D = No usable comparables, confidence below 0.4, or item cannot be reliably valued.
 
 ALSO EVALUATE:
-1. Does the estimate fall within or reasonably near the market range?
+1. Is the estimate a believable selling price given the closest listings? Landing below the asking prices is expected; landing above comparable ones is not.
 2. Is forgery risk clearly communicated in the description if present?
 3. Is the description specific and verifiable — not generic filler?
 4. If fake risk is high, is the estimate appropriately lowered?
@@ -160,7 +157,7 @@ Return ONLY a valid JSON object, no markdown:
   "suggestions": "what the appraiser should fix on retry, null if passed"
 }
 
-ROUTING RULE: verdict D always sets passed to false. Verdicts A, B, C set passed to true unless the estimate is wildly outside the market range or forgery risk is not communicated.`;
+ROUTING RULE: verdict D always sets passed to false. Verdicts A, B, C set passed to true unless the estimate is not a believable selling price or forgery risk is not communicated.`;
 }
 
 export function appraiserRetryPrompt(ctx: AppraisalContext, previous: Appraisal, critic: CriticResult): string {
@@ -172,9 +169,7 @@ SUGGESTIONS: ${critic.suggestions}
 ITEM: ${ctx.title}
 CATEGORY: ${ctx.category}
 DESCRIPTION: ${ctx.description}
-Sold price range (ground truth): ${ctx.priceRangeLabel} — ${ctx.trimmedPrices.length} sold listings
-Currently listed on eBay: ${ctx.activeRangeLabel} — ${ctx.activePrices.length} active listings
-Median sold price: $${ctx.trimmedMedian}
+${askingPriceLines(ctx)}
 MATCH TYPE: ${ctx.matchType} (confidence: ${ctx.confidenceScore})
 CONFIDENCE BASIS: ${ctx.confidenceLabel}
 FAKE RISK: ${ctx.fakeRiskLevel}
@@ -200,8 +195,8 @@ export function finalCriticPrompt(ctx: AppraisalContext, revised: Appraisal, fir
   return `You are a senior auction expert acting as a critic. This is the FINAL evaluation — if verdict is D the item goes to human review.
 
 ITEM: ${ctx.title}
-MARKET RANGE: ${ctx.priceRangeLabel}
-ACTIVE LISTINGS: ${ctx.activeRangeLabel}
+EBAY ASKING PRICES, not sales: ${ctx.priceRangeLabel}
+${ctx.listingsText}
 MATCH CONFIDENCE: ${ctx.confidenceScore}
 CONFIDENCE BASIS: ${ctx.confidenceLabel}
 FORGERY RISK: ${ctx.forgeryRiskLevel}
@@ -214,8 +209,8 @@ Fake risk: ${revised.fakeRisk}
 Changes made: ${revised.changesFromPrevious}
 
 VERDICT CRITERIA — assign exactly one:
-A = Sold comps found, same condition, same time period — gold standard.
-B = Active listings only — asking prices, unconfirmed if achievable.
+A = Reserved for confirmed sales. This data has none, so do not assign A.
+B = Asking prices for closely comparable items — unconfirmed if achievable.
 C = Comparables don't closely match this specific item.
 D = No usable comparables, confidence below 0.4, or cannot be reliably valued.
 
