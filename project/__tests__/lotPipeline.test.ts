@@ -328,6 +328,14 @@ describe('computePriceRange', () => {
 
     expect(range.referenceUrls[0].url).toBe('https://www.ebay.com/itm/123');
   });
+
+  test('keeps the variation that was priced in the listing link', () => {
+    const range = computePriceRange({
+      itemSummaries: [{ itemWebUrl: 'https://www.ebay.com/itm/123?_skw=cap&var=456&hash=x', price: { value: '10' } }],
+    });
+
+    expect(range.referenceUrls[0].url).toBe('https://www.ebay.com/itm/123?var=456');
+  });
 });
 
 describe('closestReferences', () => {

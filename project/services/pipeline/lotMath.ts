@@ -148,6 +148,13 @@ function listingPrice(item: EbayItemSummary): number {
   return parseFloat(item.price?.value || '0') || 0;
 }
 
+/** The listing's link without search tracking, keeping `var`: it selects the variation that was priced. */
+function listingLink(itemWebUrl: string): string {
+  const [page] = itemWebUrl.split('?');
+  const variation = itemWebUrl.match(/[?&]var=(\d+)/)?.[1];
+  return variation ? `${page}?var=${variation}` : page;
+}
+
 /** Median of an ascending list; 0 when it is empty. */
 function medianOf(sorted: number[]): number {
   if (sorted.length === 0) return 0;
@@ -186,7 +193,7 @@ export function computePriceRange(listings: EbaySearchResponse): PriceRange {
     )
     .join('\n');
   const referenceUrls = keptListings.map((i) => ({
-    url: (i.itemWebUrl || '').split('?')[0], // the rest is search tracking
+    url: listingLink(i.itemWebUrl || ''),
     platform: 'ebay',
     title: i.title || '',
     soldPrice: listingPrice(i),

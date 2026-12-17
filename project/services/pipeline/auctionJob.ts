@@ -8,6 +8,9 @@ import { submitLot } from './submitLot';
 
 const MAX_CATALOG_PAGES = 200;
 
+/** Auction houses list pick-up, payment and bidding notes as lots marked like this. */
+const NOTICE_LOT_TITLE = /\(\s*do not bid\s*\)/i;
+
 /** A failure that retrying cannot fix; the job is failed immediately. */
 export class PermanentJobError extends Error {
   constructor(message: string) {
@@ -38,6 +41,10 @@ export async function runAuctionJob(payload: AuctionJobPayload): Promise<Auction
 
     for (const lot of scraped.lots || []) {
       if (!lot.url) continue;
+      if (NOTICE_LOT_TITLE.test(lot.title || '')) {
+        summary.skipped += 1;
+        continue;
+      }
       let result;
       try {
         result = await submitLot({
