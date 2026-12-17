@@ -89,18 +89,21 @@ function confidenceLabel(item: any): string {
   return `<span style="color:${color};font-size:13px">Confidence ${Math.round(score * 100)}%</span>`;
 }
 
-function compsHtml(item: any): string {
+/** Comparable listings, each marked asking or sold. Unmarked older ones are asking prices. */
+export function compsHtml(item: any): string {
   const comps = Array.isArray(item?.final_data?.topComps) ? item.final_data.topComps.slice(0, COMPS_PER_ITEM) : [];
   if (comps.length === 0) return '';
   const rows = comps
     .map((c: any) => {
       const price = formatPrice(c?.price);
-      const priceStr = price ? ` — ${escapeHtml(price)}` : '';
-      const link = c?.url ? `  <a href="${escapeHtml(c.url)}" style="color:#2563eb">(link)</a>` : '';
-      return `<div style="margin-left:14px">• ${escapeHtml(c?.title || 'Comparable')}${priceStr}${link}</div>`;
+      const label = c?.priceType === 'sold' ? 'SOLD' : 'ASKING';
+      const priceStr = price ? `<strong>${label} ${escapeHtml(price)}</strong> — ` : '';
+      const title = escapeHtml(c?.title || 'Comparable');
+      const linked = c?.url ? `<a href="${escapeHtml(c.url)}" style="color:#2563eb">${title}</a>` : title;
+      return `<div style="margin-left:14px">• ${priceStr}${linked}</div>`;
     })
     .join('');
-  return `<div style="margin:6px 0"><div style="color:#374151">Similar eBay listings (asking prices):</div>${rows}</div>`;
+  return `<div style="margin:6px 0"><div style="color:#374151">Similar eBay listings:</div>${rows}</div>`;
 }
 
 function warningsHtml(item: any): string {

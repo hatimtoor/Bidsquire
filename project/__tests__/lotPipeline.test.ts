@@ -6,11 +6,13 @@ import {
   ASKING_PRICE_WARNING,
   buildHumanReviewResult,
   buildPassedResult,
+  closestReferences,
   computePriceRange,
   deriveConfidence,
   deriveMatchResult,
   formatEstimate,
   HUMAN_REVIEW_WARNING,
+  mergeListings,
   parseJsonReply,
 } from '@/services/pipeline/lotMath';
 import {
@@ -26,12 +28,15 @@ import {
   deriveCategory,
   ebayQueryCandidates,
   normalizeScrapedLot,
+  parsePhotoAnalysis,
   parseSerperResults,
 } from '@/services/pipeline/lotText';
+import { compsHtml } from '@/services/auctionSummary';
 import { cleanLotImageUrl, sniffImageType } from '@/services/pipeline/images';
 import type { AppraisalContext, EbaySearchResponse, SearchQuery } from '@/services/pipeline/types';
 
 jest.mock('@/services/itemDb', () => ({ itemDbService: {} }));
+jest.mock('@/services/database', () => ({ databaseService: {} }));
 
 const listings = (prices: number[]): EbaySearchResponse => ({
   itemSummaries: prices.map((value, i) => ({
@@ -138,6 +143,56 @@ describe('buildSearchQuery', () => {
   });
 });
 
+describe('buildSearchQuery leading numbers', () => {
+  test.each([
+    ['39" VIZIO flat screen tv', '39" VIZIO flat screen tv'],
+    ['32x20x78" tall - Lighted cabinet', '32x20x78" tall - Lighted cabinet'],
+    ['1939 Worlds Fair Cane', '1939 Worlds Fair Cane'],
+    ['1950s Danish teak chair', '1950s Danish teak chair'],
+    ['20th Century Fox poster', '20th Century Fox poster'],
+    ['5 German beer Steins', 'German beer Steins'],
+    ['49901d - Brass lamp', 'Brass lamp'],
+  ])('%s is searched as %s', (title, expected) => {
+    expect(buildSearchQuery({ title, description: '' }).searchQuery).toBe(expected);
+  });
+});
+
+describe('parsePhotoAnalysis', () => {
+  test('separates the description from the search phrases', () => {
+    const reply = 'Good condition, gilt frame.\n\nSEARCH 1: vintage Venice gondola oil painting\n**SEARCH 2:** "Venice painting"';
+
+    expect(parsePhotoAnalysis(reply)).toEqual({
+      description: 'Good condition, gilt frame.',
+      queries: ['vintage Venice gondola oil painting', 'Venice painting'],
+    });
+  });
+
+  test('skips an empty phrase without swallowing the next one', () => {
+    expect(parsePhotoAnalysis('Fair.\nSEARCH 1:\nSEARCH 2: Venice painting')).toEqual({
+      description: 'Fair.',
+      queries: ['Venice painting'],
+    });
+  });
+
+  test('returns no phrases when the reply has none', () => {
+    expect(parsePhotoAnalysis('No image analysis available')).toEqual({
+      description: 'No image analysis available',
+      queries: [],
+    });
+  });
+});
+
+describe('mergeListings', () => {
+  test('alternates between lists, drops repeats by item id and respects the limit', () => {
+    const photo = [{ itemId: 'a', itemWebUrl: 'x?_skw=photo' }, { itemId: 'b' }];
+    const title = [{ itemId: 'c' }, { itemId: 'a', itemWebUrl: 'x?_skw=title' }, { itemId: 'd' }];
+
+    expect(mergeListings([photo, title], 10).map((i) => i.itemId)).toEqual(['a', 'c', 'b', 'd']);
+    expect(mergeListings([photo, title], 2).map((i) => i.itemId)).toEqual(['a', 'c']);
+    expect(mergeListings([[], []], 5)).toEqual([]);
+  });
+});
+
 describe('ebayQueryCandidates', () => {
   test('offers shorter phrases without filler words, numbers or punctuation', () => {
     expect(ebayQueryCandidates('NEW 50FT 3/8" BRAIDED UTITLITY ROPE BLUE')).toEqual([
@@ -177,6 +232,15 @@ describe('parseSerperResults', () => {
 describe('parseJsonReply', () => {
   test('reads JSON wrapped in a markdown fence', () => {
     expect(parseJsonReply('```json\n{"a": 1}\n```')).toEqual({ a: 1 });
+  });
+
+  test('repairs an inch mark left unescaped inside a string', () => {
+    const reply = '{"textMatchScore": 0.72, "textMatchNotes": "Vase 12" AS IS matches, 8\\" does not"}';
+
+    expect(parseJsonReply(reply)).toEqual({
+      textMatchScore: 0.72,
+      textMatchNotes: 'Vase 12" AS IS matches, 8" does not',
+    });
   });
 
   test('returns null for text that is not JSON', () => {
@@ -238,7 +302,7 @@ describe('computePriceRange', () => {
 
   test('lists each kept listing with its price, title and condition', () => {
     expect(computePriceRange(listings([10, 12])).listingsText).toBe(
-      '- $10.00 — Listing 0 (Used)\n- $12.00 — Listing 1 (Used)'
+      '1. $10.00 — Listing 0 (Used)\n2. $12.00 — Listing 1 (Used)'
     );
   });
 
@@ -257,11 +321,46 @@ describe('computePriceRange', () => {
     });
   });
 
-  test('keeps at most six reference listings', () => {
-    const range = computePriceRange(listings([10, 11, 12, 13, 14, 15, 16, 17]));
+  test('strips search tracking from listing links', () => {
+    const range = computePriceRange({
+      itemSummaries: [{ itemWebUrl: 'https://www.ebay.com/itm/123?_skw=table&hash=x', price: { value: '10' } }],
+    });
 
-    expect(range.referenceUrls).toHaveLength(6);
-    expect(range.referenceUrls[0]).toMatchObject({ platform: 'ebay', soldPrice: 10 });
+    expect(range.referenceUrls[0].url).toBe('https://www.ebay.com/itm/123');
+  });
+
+  test('keeps the variation that was priced in the listing link', () => {
+    const range = computePriceRange({
+      itemSummaries: [{ itemWebUrl: 'https://www.ebay.com/itm/123?_skw=cap&var=456&hash=x', price: { value: '10' } }],
+    });
+
+    expect(range.referenceUrls[0].url).toBe('https://www.ebay.com/itm/123?var=456');
+  });
+});
+
+describe('closestReferences', () => {
+  const { referenceUrls } = computePriceRange(listings([10, 11, 12, 13, 14, 15, 16, 17]));
+
+  test('puts the picked listings first, ignores bad numbers and keeps six', () => {
+    const kept = closestReferences(referenceUrls, { closestListings: [7, 99, 2] });
+
+    expect(kept.map((r) => r.soldPrice)).toEqual([16, 11, 10, 12, 13, 14]);
+  });
+
+  test('keeps eBay order when there is no usable reply', () => {
+    expect(closestReferences(referenceUrls, null).map((r) => r.soldPrice)).toEqual([10, 11, 12, 13, 14, 15]);
+  });
+});
+
+describe('compsHtml', () => {
+  const comp = { title: 'Oak table', price: 200, url: 'https://www.ebay.com/itm/1' };
+  const html = (extra: object) => compsHtml({ final_data: { topComps: [{ ...comp, ...extra }] } });
+
+  test('marks every price as asking or sold and links the listing', () => {
+    expect(html({ priceType: 'asking' })).toContain('ASKING $200');
+    expect(html({ priceType: 'sold' })).toContain('SOLD $200');
+    expect(html({})).toContain('ASKING $200');
+    expect(html({})).toContain('href="https://www.ebay.com/itm/1"');
   });
 });
 

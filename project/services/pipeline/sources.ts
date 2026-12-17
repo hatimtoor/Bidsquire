@@ -1,8 +1,9 @@
 // External data sources the lot pipeline reads: the HiBid scraper, Serper
 // (Google search) and the eBay Browse API.
-import { HIBID_SCRAPER_BASE, TIMEOUTS } from './config';
+import { HIBID_SCRAPER_BASE, LIMITS, TIMEOUTS } from './config';
 import { errorMessage, fetchJson, HttpError, pipelineLog, PipelineOutageError } from './http';
-import type { EbaySearchResponse, ScrapedLot } from './types';
+import { mergeListings } from './lotMath';
+import type { EbayItemSummary, EbaySearchResponse, ScrapedLot } from './types';
 
 const EBAY_API = 'https://api.ebay.com';
 const SERPER_URL = 'https://google.serper.dev/search';
@@ -124,20 +125,34 @@ async function searchEbay(params: Record<string, string>): Promise<EbaySearchRes
  * Current eBay listings that best match the lot. The Browse API has no
  * sold-items search, so every price here is what a seller is asking.
  *
- * `queries` are tried in order until one returns listings, so a misspelled or
- * over-specific title falls back to a simpler phrase.
+ * The photo phrases find what the item looks like; the title finds exact names
+ * and model numbers. The title's shorter fallbacks are only tried when the
+ * photos found nothing, because they tend to match unrelated things.
  */
-export async function searchEbayComparables(queries: string[]): Promise<{
-  listings: EbaySearchResponse;
-  queryUsed: string;
-}> {
-  let listings: EbaySearchResponse = {};
-  let queryUsed = queries[0] || '';
-  for (const query of queries) {
-    if (!query) continue;
-    queryUsed = query;
-    listings = await searchEbay({ q: query, limit: '20' });
-    if ((listings.itemSummaries || []).length > 0) break;
+export async function searchEbayComparables(
+  titleQueries: string[],
+  photoQueries: string[]
+): Promise<{ listings: EbaySearchResponse; queryUsed: string }> {
+  const photo = await searchUntil(photoQueries, LIMITS.enoughPhotoListings);
+  const title = await searchUntil(photo.items.length > 0 ? titleQueries.slice(0, 1) : titleQueries, 1);
+  return {
+    listings: { itemSummaries: mergeListings([photo.items, title.items], LIMITS.comparableListings) },
+    queryUsed: [...photo.used, ...title.used].join(' + '),
+  };
+}
+
+/** Run the phrases in order until at least `enough` listings are found. */
+async function searchUntil(
+  queries: string[],
+  enough: number
+): Promise<{ items: EbayItemSummary[]; used: string[] }> {
+  let items: EbayItemSummary[] = [];
+  const used: string[] = [];
+  for (const query of queries.filter(Boolean)) {
+    if (items.length >= enough) break;
+    const response = await searchEbay({ q: query, limit: String(LIMITS.ebaySearchResults) });
+    items = [...items, ...(response.itemSummaries || [])];
+    used.push(query);
   }
-  return { listings, queryUsed };
+  return { items, used };
 }

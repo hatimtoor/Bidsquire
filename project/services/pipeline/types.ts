@@ -75,6 +75,7 @@ export interface MatchResult {
 }
 
 export interface EbayItemSummary {
+  itemId?: string;
   title?: string;
   itemWebUrl?: string;
   condition?: string;
@@ -103,8 +104,9 @@ export interface PriceRange {
   removedPrices: number[];
   removalReason: string;
   priceRangeLabel: string;
+  /** The kept listings, in the same order as the numbered lines below. */
   referenceUrls: ReferenceUrl[];
-  /** The kept listings as "- $price — title (condition)" lines for the prompts. */
+  /** The kept listings as "1. $price — title (condition)" lines for the prompts. */
   listingsText: string;
 }
 
@@ -145,9 +147,13 @@ export interface AppraisalContext
   imageAnalysis: string;
 }
 
+/** Whether a comparable's price is what a seller asks or what a buyer paid. */
+export type PriceType = 'asking' | 'sold';
+
 export interface TopComp {
   title: string;
   price: number;
+  priceType: PriceType;
   url: string;
 }
 

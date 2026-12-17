@@ -53,7 +53,8 @@ Score the closest few listings, not the whole list:
 Return ONLY a valid JSON object, no markdown:
 {
   "textMatchScore": 0.0 to 1.0,
-  "textMatchNotes": "brief explanation naming the closest listings"
+  "textMatchNotes": "brief explanation naming the closest listings",
+  "closestListings": [numbers of the 3 closest listings, best first]
 }`;
 }
 
@@ -67,7 +68,21 @@ export function imageAnalysisPrompt(title: string): string {
 
 Item context: ${title}
 
-Be specific and factual. This analysis will be used for pricing. Use at most 150 words of plain text, no headings.`;
+Be specific and factual. This analysis will be used for pricing. Use at most 150 words of plain text, no headings.
+
+Then add two final lines with eBay search phrases for finding the same item or the closest comparable ones. Base them on what the photos actually show (maker, model, pattern, style, material, type, size), using the item context only where the photos support it. Name a maker only if a mark, label or unmistakable design supports it. If the lot holds several items, describe the lot as a seller would.
+SEARCH 1: 4 to 7 words, specific
+SEARCH 2: 2 to 4 words, broader`;
+}
+
+const CLOSEST_LISTINGS_SHOWN = 3;
+
+/** The listings the matching step picked as closest; the customer sees links to the same ones. */
+function closestListingLines(ctx: AppraisalContext): string {
+  const closest = ctx.referenceUrls.slice(0, CLOSEST_LISTINGS_SHOWN);
+  if (closest.length === 0) return '';
+  const lines = closest.map((c) => `- asking $${c.soldPrice.toFixed(2)} — ${c.title}`);
+  return ['Closest listings, shown to the customer next to the estimate:', ...lines].join('\n');
 }
 
 function askingPriceLines(ctx: AppraisalContext): string {
@@ -76,7 +91,9 @@ Asking range: ${ctx.priceRangeLabel} — ${ctx.trimmedPrices.length} listings
 Median asking price: $${ctx.trimmedMedian}
 ${ctx.listingsText}
 
-Estimate what this item would realistically SELL for. Sellers often ask more than buyers pay, so do not treat the asking range or its median as the value. Rely on the listings closest to this item in type, style, size and condition, and ignore the ones that are not comparable.`;
+${closestListingLines(ctx)}
+
+Estimate what a reseller could realistically SELL this item for on eBay, in its actual condition: the item price, before eBay fees and shipping. Do not estimate what it will bring at this auction. Sellers often ask more than buyers pay, so do not treat the asking range or its median as the value. Rely on the listings closest to this item in type, style, size and condition, and ignore the ones that are not comparable. The estimate must make sense beside the closest listings: the top of the range should not exceed their asking prices unless this item is clearly better, and then say why in the description.`;
 }
 
 function forgeryLines(ctx: AppraisalContext): string {
@@ -125,6 +142,7 @@ export function criticPrompt(ctx: AppraisalContext, appraisal: Appraisal): strin
 ITEM: ${ctx.title}
 EBAY ASKING PRICES, not sales: ${ctx.priceRangeLabel} (${ctx.trimmedPrices.length} listings)
 ${ctx.listingsText}
+${closestListingLines(ctx)}
 MATCH CONFIDENCE: ${ctx.confidenceScore} (${ctx.matchType} match)
 CONFIDENCE BASIS: ${ctx.confidenceLabel}
 FORGERY RISK: ${ctx.forgeryRiskLevel}
@@ -142,7 +160,7 @@ C = Comparables don't closely match this specific item — different year, condi
 D = No usable comparables, confidence below 0.4, or item cannot be reliably valued.
 
 ALSO EVALUATE:
-1. Is the estimate a believable selling price given the closest listings? Landing below the asking prices is expected; landing above comparable ones is not.
+1. Is the estimate a believable eBay resale price given the closest listings? Landing below the asking prices is expected; landing above comparable ones is not.
 2. Is forgery risk clearly communicated in the description if present?
 3. Is the description specific and verifiable — not generic filler?
 4. If fake risk is high, is the estimate appropriately lowered?
@@ -197,6 +215,7 @@ export function finalCriticPrompt(ctx: AppraisalContext, revised: Appraisal, fir
 ITEM: ${ctx.title}
 EBAY ASKING PRICES, not sales: ${ctx.priceRangeLabel}
 ${ctx.listingsText}
+${closestListingLines(ctx)}
 MATCH CONFIDENCE: ${ctx.confidenceScore}
 CONFIDENCE BASIS: ${ctx.confidenceLabel}
 FORGERY RISK: ${ctx.forgeryRiskLevel}

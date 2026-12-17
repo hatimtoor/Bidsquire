@@ -54,6 +54,11 @@ export const LIMITS = {
   outagePauseMs: 10 * 60 * 1000,
   /** Room for the reply plus any thinking; only tokens actually produced are billed. */
   claudeMaxTokens: 16000,
+  /** Listings asked of eBay per search, and kept after merging the searches. */
+  ebaySearchResults: 20,
+  comparableListings: 24,
+  /** Photo searches stop once they have found this many listings. */
+  enoughPhotoListings: 8,
   /** item_db returns at most this many re-hosted lot photos. */
   lotImagesForVision: 4,
   /** Anthropic rejects base64 images above 5 MB encoded; stay well under it. */

@@ -11,17 +11,20 @@ import {
   APPRAISAL_PARSE_ERROR,
   buildHumanReviewResult,
   buildPassedResult,
+  closestReferences,
   computePriceRange,
   criticParseError,
   deriveConfidence,
   deriveMatchResult,
   parseJsonReply,
+  type TextMatchReply,
 } from './lotMath';
 import {
   applyExclusionFilter,
   buildSearchQuery,
   ebayQueryCandidates,
   normalizeScrapedLot,
+  parsePhotoAnalysis,
   parseSerperResults,
 } from './lotText';
 import {
@@ -207,14 +210,18 @@ export async function runLotPipeline(input: LotJobInput): Promise<LotOutcome> {
   const downloaded = await rehostLotImages(itemDbItemId, lot.images);
   const lotImages = await loadLotImagesForVision(itemDbItemId, downloaded);
 
-  const imageAnalysis = await analyzeLotImages(lot.title, lotImages);
-
-  const { listings, queryUsed: ebayQuery } = await searchEbayComparables(ebayQueryCandidates(query.searchQuery));
-  const prices = computePriceRange(listings);
-  const confidence = deriveConfidence(
-    await askForJson(listingMatchPrompt(lot, imageAnalysis, prices.listingsText)),
-    prices.trimmedPrices.length
+  const { description: imageAnalysis, queries: photoQueries } = parsePhotoAnalysis(
+    await analyzeLotImages(lot.title, lotImages)
   );
+
+  const { listings, queryUsed: ebayQuery } = await searchEbayComparables(
+    ebayQueryCandidates(query.searchQuery),
+    photoQueries
+  );
+  const prices = computePriceRange(listings);
+  const listingMatch = await askForJson<TextMatchReply>(listingMatchPrompt(lot, imageAnalysis, prices.listingsText));
+  const confidence = deriveConfidence(listingMatch, prices.trimmedPrices.length);
+  const referenceUrls = closestReferences(prices.referenceUrls, listingMatch);
 
   // These are asking prices; item_db's "trimmed sold" columns are the only
   // place it keeps a cleaned range, so the raw list records what they are.
@@ -230,8 +237,8 @@ export async function runLotPipeline(input: LotJobInput): Promise<LotOutcome> {
     removalReason: prices.removalReason,
     searchQueryUsed: ebayQuery,
   });
-  if (prices.referenceUrls.length > 0) {
-    await itemDbService.saveReferenceUrls(itemDbItemId, prices.referenceUrls);
+  if (referenceUrls.length > 0) {
+    await itemDbService.saveReferenceUrls(itemDbItemId, referenceUrls);
   }
 
   const ctx: AppraisalContext = {
@@ -239,6 +246,7 @@ export async function runLotPipeline(input: LotJobInput): Promise<LotOutcome> {
     ...forgery,
     ...match,
     ...prices,
+    referenceUrls,
     confidenceScore: confidence.confidenceScore,
     confidenceLabel: confidence.confidenceLabel,
     imageAnalysis,

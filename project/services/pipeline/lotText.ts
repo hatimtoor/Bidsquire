@@ -139,6 +139,8 @@ export function applyExclusionFilter(
 const NOT_EXACT_KEYWORDS = ['original', 'signed', 'oil painting', 'watercolor', 'hand made', 'one of a kind', 'unique'];
 const HIGH_FAKE_RISK_KEYWORDS = ['rolex', 'gucci', 'louis vuitton', 'chanel', 'cartier', 'prada', 'hermes', 'breitling', 'omega watch'];
 const DESCRIPTION_QUERY_CHARS = 80;
+/** A leftover lot number or count, but not a year (1939, 1950s), 20th or a size (39", 8 in). */
+const LEADING_LOT_NUMBER = /^(?!(?:1[5-9]|20)\d\ds?\b)(?!\d+(?:st|nd|rd|th)\b)(?!\d[\d.x/]*\s*(?:["'”]|in\b|inch|ft\b|cm\b))\d+\w*\s*-?\s*/i;
 
 export function buildSearchQuery(lot: Pick<NormalizedLot, 'title' | 'description'>): SearchQuery {
   const title = lot.title || '';
@@ -146,7 +148,7 @@ export function buildSearchQuery(lot: Pick<NormalizedLot, 'title' | 'description
   const cleaned = title
     .replace(/lot\s*#?\s*:?\s*\d+\w*\s*-?\s*/gi, '')
     .replace(/#\s*:?\s*\d+\w*\s*-?\s*/gi, '')
-    .replace(/^\d+\w*\s*-?\s*/g, '')
+    .replace(LEADING_LOT_NUMBER, '')
     .replace(/^[\s\-_#:,\.]*[a-zA-Z]?\s*[\-_#:,\.]+\s*/i, '')
     .replace(/\b(circa|approx|vintage|antique|estate|lot)\b/gi, '')
     .replace(/\s+/g, ' ')
@@ -185,6 +187,16 @@ export function ebayQueryCandidates(searchQuery: string): string[] {
     if (shorter && !candidates.includes(shorter) && words.length >= count) candidates.push(shorter);
   }
   return candidates.filter(Boolean);
+}
+
+/**
+ * Split the photo step's reply into the description and the eBay phrases it
+ * ends with ("SEARCH 1: ..."). A reply without phrases yields an empty list.
+ */
+export function parsePhotoAnalysis(reply: string): { description: string; queries: string[] } {
+  const searchLine = /^[^\w\n]*SEARCH[ \t]*[12][^\w\n:]*:(.*)$/gim;
+  const queries = Array.from(reply.matchAll(searchLine), (m) => m[1].replace(/["*]/g, '').trim()).filter(Boolean);
+  return { description: reply.replace(searchLine, '').trim(), queries };
 }
 
 interface SerperResponse {

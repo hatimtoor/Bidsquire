@@ -99,8 +99,9 @@ export async function writeLotResult(input: LotJobInput, lot: NormalizedLot, res
     aiDescription: result.aiResponse || undefined,
     criticVerdict: result.criticVerdict || undefined,
     criticNotes: result.criticNotes || undefined,
+    referenceUrls: result.topComps.map((comp) => comp.url).filter(Boolean),
     finalData: {
-      topComps: result.needsHumanReview ? undefined : result.topComps,
+      topComps: result.topComps,
       warnings: result.warnings,
       confidenceScore: result.confidenceScore,
     },
