@@ -22,6 +22,7 @@ import {
   buildSearchQuery,
   ebayQueryCandidates,
   normalizeScrapedLot,
+  parsePhotoAnalysis,
   parseSerperResults,
 } from './lotText';
 import {
@@ -207,9 +208,14 @@ export async function runLotPipeline(input: LotJobInput): Promise<LotOutcome> {
   const downloaded = await rehostLotImages(itemDbItemId, lot.images);
   const lotImages = await loadLotImagesForVision(itemDbItemId, downloaded);
 
-  const imageAnalysis = await analyzeLotImages(lot.title, lotImages);
+  const { description: imageAnalysis, queries: photoQueries } = parsePhotoAnalysis(
+    await analyzeLotImages(lot.title, lotImages)
+  );
 
-  const { listings, queryUsed: ebayQuery } = await searchEbayComparables(ebayQueryCandidates(query.searchQuery));
+  const { listings, queryUsed: ebayQuery } = await searchEbayComparables(
+    ebayQueryCandidates(query.searchQuery),
+    photoQueries
+  );
   const prices = computePriceRange(listings);
   const confidence = deriveConfidence(
     await askForJson(listingMatchPrompt(lot, imageAnalysis, prices.listingsText)),

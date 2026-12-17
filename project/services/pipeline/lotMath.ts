@@ -25,16 +25,25 @@ export const HUMAN_REVIEW_WARNING =
 
 export const ASKING_PRICE_WARNING = 'Comps are current eBay asking prices for similar items, not confirmed sales';
 
-/** Parse a JSON object out of a Claude reply that may be wrapped in ``` fences. */
-export function parseJsonReply<T>(raw: string): T | null {
-  const cleaned = (raw || '').replace(/```json|```/g, '').trim();
-  if (!cleaned) return null;
+function parseObject<T>(text: string): T | null {
   try {
-    const parsed = JSON.parse(cleaned);
+    const parsed = JSON.parse(text);
     return parsed && typeof parsed === 'object' ? (parsed as T) : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Parse a JSON object out of a Claude reply that may be wrapped in ``` fences
+ * or a sentence. If that fails, escape inch marks such as 12" that were left
+ * bare inside a string: a quote after a digit that does not end the string.
+ */
+export function parseJsonReply<T>(raw: string): T | null {
+  const text = raw || '';
+  const objectText = text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1);
+  if (!objectText) return null;
+  return parseObject<T>(objectText) || parseObject<T>(objectText.replace(/(\d)"(?!\s*[,:}\]])/g, '$1\\"'));
 }
 
 interface ExactMatchReply {
@@ -102,6 +111,24 @@ export function deriveConfidence(reply: TextMatchReply | null, listingCount: num
     textMatchScore: textScore,
     textMatchNotes: reply ? reply.textMatchNotes || '' : 'parse error',
   };
+}
+
+/**
+ * Take listings from each list in turn, best matches first, skipping repeats.
+ * The listing URL includes the search phrase, so repeats are found by item id.
+ */
+export function mergeListings(lists: EbayItemSummary[][], limit: number): EbayItemSummary[] {
+  const longest = Math.max(0, ...lists.map((list) => list.length));
+  const inTurn = Array.from({ length: longest }, (_, i) => lists.flatMap((list) => list.slice(i, i + 1))).flat();
+  const seen = new Set<string>();
+  return inTurn
+    .filter((item) => {
+      const key = item.itemId || item.itemWebUrl || '';
+      if (key && seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, limit);
 }
 
 function listingPrice(item: EbayItemSummary): number {

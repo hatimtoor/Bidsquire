@@ -75,6 +75,7 @@ export interface MatchResult {
 }
 
 export interface EbayItemSummary {
+  itemId?: string;
   title?: string;
   itemWebUrl?: string;
   condition?: string;

@@ -11,6 +11,7 @@ import {
   deriveMatchResult,
   formatEstimate,
   HUMAN_REVIEW_WARNING,
+  mergeListings,
   parseJsonReply,
 } from '@/services/pipeline/lotMath';
 import {
@@ -26,6 +27,7 @@ import {
   deriveCategory,
   ebayQueryCandidates,
   normalizeScrapedLot,
+  parsePhotoAnalysis,
   parseSerperResults,
 } from '@/services/pipeline/lotText';
 import { cleanLotImageUrl, sniffImageType } from '@/services/pipeline/images';
@@ -138,6 +140,56 @@ describe('buildSearchQuery', () => {
   });
 });
 
+describe('buildSearchQuery leading numbers', () => {
+  test.each([
+    ['39" VIZIO flat screen tv', '39" VIZIO flat screen tv'],
+    ['32x20x78" tall - Lighted cabinet', '32x20x78" tall - Lighted cabinet'],
+    ['1939 Worlds Fair Cane', '1939 Worlds Fair Cane'],
+    ['1950s Danish teak chair', '1950s Danish teak chair'],
+    ['20th Century Fox poster', '20th Century Fox poster'],
+    ['5 German beer Steins', 'German beer Steins'],
+    ['49901d - Brass lamp', 'Brass lamp'],
+  ])('%s is searched as %s', (title, expected) => {
+    expect(buildSearchQuery({ title, description: '' }).searchQuery).toBe(expected);
+  });
+});
+
+describe('parsePhotoAnalysis', () => {
+  test('separates the description from the search phrases', () => {
+    const reply = 'Good condition, gilt frame.\n\nSEARCH 1: vintage Venice gondola oil painting\n**SEARCH 2:** "Venice painting"';
+
+    expect(parsePhotoAnalysis(reply)).toEqual({
+      description: 'Good condition, gilt frame.',
+      queries: ['vintage Venice gondola oil painting', 'Venice painting'],
+    });
+  });
+
+  test('skips an empty phrase without swallowing the next one', () => {
+    expect(parsePhotoAnalysis('Fair.\nSEARCH 1:\nSEARCH 2: Venice painting')).toEqual({
+      description: 'Fair.',
+      queries: ['Venice painting'],
+    });
+  });
+
+  test('returns no phrases when the reply has none', () => {
+    expect(parsePhotoAnalysis('No image analysis available')).toEqual({
+      description: 'No image analysis available',
+      queries: [],
+    });
+  });
+});
+
+describe('mergeListings', () => {
+  test('alternates between lists, drops repeats by item id and respects the limit', () => {
+    const photo = [{ itemId: 'a', itemWebUrl: 'x?_skw=photo' }, { itemId: 'b' }];
+    const title = [{ itemId: 'c' }, { itemId: 'a', itemWebUrl: 'x?_skw=title' }, { itemId: 'd' }];
+
+    expect(mergeListings([photo, title], 10).map((i) => i.itemId)).toEqual(['a', 'c', 'b', 'd']);
+    expect(mergeListings([photo, title], 2).map((i) => i.itemId)).toEqual(['a', 'c']);
+    expect(mergeListings([[], []], 5)).toEqual([]);
+  });
+});
+
 describe('ebayQueryCandidates', () => {
   test('offers shorter phrases without filler words, numbers or punctuation', () => {
     expect(ebayQueryCandidates('NEW 50FT 3/8" BRAIDED UTITLITY ROPE BLUE')).toEqual([
@@ -177,6 +229,15 @@ describe('parseSerperResults', () => {
 describe('parseJsonReply', () => {
   test('reads JSON wrapped in a markdown fence', () => {
     expect(parseJsonReply('```json\n{"a": 1}\n```')).toEqual({ a: 1 });
+  });
+
+  test('repairs an inch mark left unescaped inside a string', () => {
+    const reply = '{"textMatchScore": 0.72, "textMatchNotes": "Vase 12" AS IS matches, 8\\" does not"}';
+
+    expect(parseJsonReply(reply)).toEqual({
+      textMatchScore: 0.72,
+      textMatchNotes: 'Vase 12" AS IS matches, 8" does not',
+    });
   });
 
   test('returns null for text that is not JSON', () => {
