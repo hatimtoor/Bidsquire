@@ -21,6 +21,8 @@ import {
 interface Comparable {
   title?: string | null;
   price?: number | string | null;
+  /** Missing on older lots, whose prices were all asking prices. */
+  priceType?: 'asking' | 'sold' | null;
   url?: string | null;
 }
 
@@ -159,7 +161,7 @@ function ItemDetail({ item }: { item: ReviewItem }) {
                 </span>
                 {formatPrice(comp.price) ? (
                   <span className="shrink-0 font-semibold text-gray-900">
-                    {formatPrice(comp.price)}
+                    {comp.priceType === 'sold' ? 'Sold' : 'Asking'} {formatPrice(comp.price)}
                   </span>
                 ) : null}
                 {comp.url ? (

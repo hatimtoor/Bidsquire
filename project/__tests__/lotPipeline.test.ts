@@ -6,6 +6,7 @@ import {
   ASKING_PRICE_WARNING,
   buildHumanReviewResult,
   buildPassedResult,
+  closestReferences,
   computePriceRange,
   deriveConfidence,
   deriveMatchResult,
@@ -30,10 +31,12 @@ import {
   parsePhotoAnalysis,
   parseSerperResults,
 } from '@/services/pipeline/lotText';
+import { compsHtml } from '@/services/auctionSummary';
 import { cleanLotImageUrl, sniffImageType } from '@/services/pipeline/images';
 import type { AppraisalContext, EbaySearchResponse, SearchQuery } from '@/services/pipeline/types';
 
 jest.mock('@/services/itemDb', () => ({ itemDbService: {} }));
+jest.mock('@/services/database', () => ({ databaseService: {} }));
 
 const listings = (prices: number[]): EbaySearchResponse => ({
   itemSummaries: prices.map((value, i) => ({
@@ -299,7 +302,7 @@ describe('computePriceRange', () => {
 
   test('lists each kept listing with its price, title and condition', () => {
     expect(computePriceRange(listings([10, 12])).listingsText).toBe(
-      '- $10.00 — Listing 0 (Used)\n- $12.00 — Listing 1 (Used)'
+      '1. $10.00 — Listing 0 (Used)\n2. $12.00 — Listing 1 (Used)'
     );
   });
 
@@ -318,11 +321,38 @@ describe('computePriceRange', () => {
     });
   });
 
-  test('keeps at most six reference listings', () => {
-    const range = computePriceRange(listings([10, 11, 12, 13, 14, 15, 16, 17]));
+  test('strips search tracking from listing links', () => {
+    const range = computePriceRange({
+      itemSummaries: [{ itemWebUrl: 'https://www.ebay.com/itm/123?_skw=table&hash=x', price: { value: '10' } }],
+    });
 
-    expect(range.referenceUrls).toHaveLength(6);
-    expect(range.referenceUrls[0]).toMatchObject({ platform: 'ebay', soldPrice: 10 });
+    expect(range.referenceUrls[0].url).toBe('https://www.ebay.com/itm/123');
+  });
+});
+
+describe('closestReferences', () => {
+  const { referenceUrls } = computePriceRange(listings([10, 11, 12, 13, 14, 15, 16, 17]));
+
+  test('puts the picked listings first, ignores bad numbers and keeps six', () => {
+    const kept = closestReferences(referenceUrls, { closestListings: [7, 99, 2] });
+
+    expect(kept.map((r) => r.soldPrice)).toEqual([16, 11, 10, 12, 13, 14]);
+  });
+
+  test('keeps eBay order when there is no usable reply', () => {
+    expect(closestReferences(referenceUrls, null).map((r) => r.soldPrice)).toEqual([10, 11, 12, 13, 14, 15]);
+  });
+});
+
+describe('compsHtml', () => {
+  const comp = { title: 'Oak table', price: 200, url: 'https://www.ebay.com/itm/1' };
+  const html = (extra: object) => compsHtml({ final_data: { topComps: [{ ...comp, ...extra }] } });
+
+  test('marks every price as asking or sold and links the listing', () => {
+    expect(html({ priceType: 'asking' })).toContain('ASKING $200');
+    expect(html({ priceType: 'sold' })).toContain('SOLD $200');
+    expect(html({})).toContain('ASKING $200');
+    expect(html({})).toContain('href="https://www.ebay.com/itm/1"');
   });
 });
 

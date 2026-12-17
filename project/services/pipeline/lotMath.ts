@@ -12,6 +12,7 @@ import type {
   LotResult,
   MatchResult,
   PriceRange,
+  ReferenceUrl,
   RiskLevel,
   SearchQuery,
   TopComp,
@@ -85,9 +86,21 @@ export function deriveMatchResult(reply: ExactMatchReply | null, query: SearchQu
   };
 }
 
-interface TextMatchReply {
+export interface TextMatchReply {
   textMatchScore?: number;
   textMatchNotes?: string;
+  /** Numbers of the closest listings, best first, as shown in the prompt. */
+  closestListings?: number[];
+}
+
+/**
+ * The listings to keep as links: the ones Claude picked as closest, then the
+ * rest in eBay's order. Numbers that do not match a listing are ignored.
+ */
+export function closestReferences(references: ReferenceUrl[], reply: TextMatchReply | null): ReferenceUrl[] {
+  const picked = Array.isArray(reply?.closestListings) ? reply.closestListings : [];
+  const closest = picked.map((n) => references[Number(n) - 1]).filter(Boolean);
+  return Array.from(new Set([...closest, ...references])).slice(0, REFERENCE_URL_LIMIT);
 }
 
 /**
@@ -167,10 +180,13 @@ export function computePriceRange(listings: EbaySearchResponse): PriceRange {
 
   const keptListings = priced.filter((item) => inCluster(listingPrice(item)));
   const listingsText = keptListings
-    .map((i) => `- $${listingPrice(i).toFixed(2)} — ${i.title || 'Untitled'}${i.condition ? ` (${i.condition})` : ''}`)
+    .map(
+      (item, i) =>
+        `${i + 1}. $${listingPrice(item).toFixed(2)} — ${item.title || 'Untitled'}${item.condition ? ` (${item.condition})` : ''}`
+    )
     .join('\n');
-  const referenceUrls = keptListings.slice(0, REFERENCE_URL_LIMIT).map((i) => ({
-    url: i.itemWebUrl || '',
+  const referenceUrls = keptListings.map((i) => ({
+    url: (i.itemWebUrl || '').split('?')[0], // the rest is search tracking
     platform: 'ebay',
     title: i.title || '',
     soldPrice: listingPrice(i),
@@ -236,7 +252,12 @@ function buildWarnings(ctx: AppraisalContext): string[] {
 }
 
 function topComps(ctx: AppraisalContext): TopComp[] {
-  return ctx.referenceUrls.slice(0, TOP_COMP_LIMIT).map((r) => ({ title: r.title, price: r.soldPrice, url: r.url }));
+  return ctx.referenceUrls.slice(0, TOP_COMP_LIMIT).map((r) => ({
+    title: r.title,
+    price: r.soldPrice,
+    priceType: 'asking',
+    url: r.url,
+  }));
 }
 
 /** Result for a lot whose appraisal passed a critic round. */
@@ -276,7 +297,7 @@ export function buildHumanReviewResult(ctx: AppraisalContext, appraisal: Apprais
     fakeRisk: appraisal.fakeRisk || 'none',
     criticVerdict: 'D',
     criticNotes: failureReason,
-    topComps: [],
+    topComps: topComps(ctx),
     warnings: [HUMAN_REVIEW_WARNING],
     confidenceScore: ctx.confidenceScore || 0,
     matchType: ctx.matchType,
